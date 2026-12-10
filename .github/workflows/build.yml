@@ -41,9 +41,21 @@ jobs:
 
       - name: Install host dependencies
         run: |
+          set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y fakeroot zstd zip unzip curl lz4 jq \
-              openjdk-17-jdk-headless libdeflate0 e2fsprogs android-sdk-libsparse-utils
+          sudo apt-get install -y fakeroot zstd zip unzip curl lz4 jq e2fsprogs
+
+          sudo apt-get install -y openjdk-17-jdk-headless \
+            || sudo apt-get install -y openjdk-21-jdk-headless \
+            || sudo apt-get install -y default-jdk-headless
+
+          sudo apt-get install -y android-sdk-libsparse-utils \
+            || sudo apt-get install -y android-tools \
+            || true
+
+          sudo apt-get install -y libdeflate0 \
+            || sudo apt-get install -y libdeflate-dev \
+            || true
 
       - name: Install apksigner + zipalign (Android build-tools)
         run: |
