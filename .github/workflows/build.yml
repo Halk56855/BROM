@@ -42,7 +42,7 @@ jobs:
       - name: Install host dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y fakeroot zstd zip unzip curl lz4 \
+          sudo apt-get install -y fakeroot zstd zip unzip curl lz4 jq \
               openjdk-17-jdk-headless libdeflate0 e2fsprogs android-sdk-libsparse-utils
 
       - name: Install apksigner + zipalign (Android build-tools)
@@ -187,8 +187,8 @@ jobs:
       - name: Collect artifacts
         run: |
           set -euo pipefail
-          rm -rf dist
-          mkdir -p dist
+          rm -rf dist /tmp/super_pack
+          mkdir -p dist /tmp/super_pack
 
           ZIP_SRC=$(find out -name 'BROM_v*.zip' | head -n 1 || true)
           SUPER_SRC=$(find out -name 'super.img' | head -n 1 || true)
@@ -203,18 +203,22 @@ jobs:
             exit 1
           fi
 
+          # ضغط super.img بأقصى ضغط xz كملف واحد بدون تقسيم ثم دمجه داخل الأرشيف
+          xz -T0 -9e -c "$SUPER_SRC" > /tmp/super_pack/super.img.xz
+
           ZIP_NAME=$(basename "$ZIP_SRC")
           cp -f "$ZIP_SRC" "dist/$ZIP_NAME"
 
-          # إزالة الأقسام المدمجة مسبقاً من داخل الـ ZIP ثم إضافة super.img
+          # إزالة الأقسام الفردية السابقة من داخل الأرشيف قبل إضافة super.img.xz
           zip -d "dist/$ZIP_NAME" \
-            odm.img vendor.img product.img system_ext.img system.img >/dev/null 2>&1 || true
+            odm.img vendor.img product.img system_ext.img system.img super.img >/dev/null 2>&1 || true
 
           (
-            cd "$(dirname "$SUPER_SRC")"
-            zip -g "$OLDPWD/dist/$ZIP_NAME" "$(basename "$SUPER_SRC")"
+            cd /tmp/super_pack
+            zip -g "$OLDPWD/dist/$ZIP_NAME" "super.img.xz"
           )
 
+          rm -rf /tmp/super_pack
           ls -lh dist
           unzip -l "dist/$ZIP_NAME" | grep -E 'super\.img|odm\.img|vendor\.img|product\.img|system_ext\.img|system\.img' || true
 
@@ -225,38 +229,39 @@ jobs:
           path: dist/*
           retention-days: 7
 
-      - name: Split and upload to GitHub Releases
+      - name: Upload to Pixeldrain
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PIXELDRAIN_API_KEY: ${{ secrets.PIXELDRAIN_API_KEY }}
         run: |
           set -euo pipefail
-          rm -rf release_parts
-          mkdir -p release_parts
-
           TARGET_FILE=$(find dist -maxdepth 1 -type f -name 'BROM_v*.zip' | head -n 1 || true)
-          if [ -z "$TARGET_FILE" ]; then
-            echo "BROM zip not found in dist/ to split"
+          if [ -z "$TARGET_FILE" ] || [ ! -f "$TARGET_FILE" ]; then
+            echo "BROM zip not found in dist/"
             exit 1
           fi
 
-          BASE_NAME=$(basename "$TARGET_FILE")
-          # تقسيم الأرشيف إلى أجزاء بحجم 1500M لكل جزء
-          split -b 1500M -d -a 2 "$TARGET_FILE" "release_parts/${BASE_NAME}.part"
-          ls -lh release_parts/
-
-          VERSION_TAG="v1.7-${GITHUB_RUN_NUMBER}"
-          if [ -f "config.json" ]; then
-            CFG_VER=$(python3 -c 'import json;print(json.load(open("config.json")).get("version",""))' 2>/dev/null || true)
-            [ -n "$CFG_VER" ] && VERSION_TAG="v${CFG_VER}-${GITHUB_RUN_NUMBER}"
+          FILE_NAME=$(basename "$TARGET_FILE")
+          RESP_FILE="/tmp/pixeldrain_upload.json"
+          CURL_AUTH=()
+          if [ -n "$PIXELDRAIN_API_KEY" ]; then
+            CURL_AUTH=(-u ":${PIXELDRAIN_API_KEY}")
           fi
 
-          if ! gh release view "$VERSION_TAG" >/dev/null 2>&1; then
-            gh release create "$VERSION_TAG" \
-              --title "BROM Build (${VERSION_TAG})" \
-              --notes "Split release parts for ${BASE_NAME} (run #${GITHUB_RUN_NUMBER})."
-          fi
+          echo "Uploading $FILE_NAME to Pixeldrain..."
+          curl -fL --retry 3 --retry-delay 5 \
+            -X PUT "${CURL_AUTH[@]}" \
+            -T "$TARGET_FILE" \
+            -o "$RESP_FILE" \
+            "https://pixeldrain.com/api/file/${FILE_NAME}"
 
-          gh release upload "$VERSION_TAG" release_parts/* --clobber
+          cat "$RESP_FILE"
+          FILE_ID=$(jq -r '.id // empty' "$RESP_FILE")
+          if [ -n "$FILE_ID" ]; then
+            echo ""
+            echo "=================================================="
+            echo "Pixeldrain URL: https://pixeldrain.com/u/${FILE_ID}"
+            echo "=================================================="
+          fi
 
       - name: Publish to Hugging Face
         if: inputs.publish
