@@ -186,9 +186,13 @@ jobs:
 
       - name: Collect artifacts
         run: |
+          set -euo pipefail
           mkdir -p dist
           find out -name 'BROM_v*.zip' -exec cp {} dist/ \;
-          find out -name 'super.img' -exec cp {} dist/ \;
+          SUPER_SRC=$(find out -name 'super.img' | head -n 1 || true)
+          if [ -n "$SUPER_SRC" ] && [ -f "$SUPER_SRC" ]; then
+            xz -T0 -9 -c "$SUPER_SRC" > dist/super.img.xz
+          fi
           ls -lh dist
 
       - name: Upload build artifacts
