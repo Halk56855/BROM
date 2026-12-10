@@ -225,6 +225,39 @@ jobs:
           path: dist/*
           retention-days: 7
 
+      - name: Split and upload to GitHub Releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          rm -rf release_parts
+          mkdir -p release_parts
+
+          TARGET_FILE=$(find dist -maxdepth 1 -type f -name 'BROM_v*.zip' | head -n 1 || true)
+          if [ -z "$TARGET_FILE" ]; then
+            echo "BROM zip not found in dist/ to split"
+            exit 1
+          fi
+
+          BASE_NAME=$(basename "$TARGET_FILE")
+          # تقسيم الأرشيف إلى أجزاء بحجم 1500M لكل جزء
+          split -b 1500M -d -a 2 "$TARGET_FILE" "release_parts/${BASE_NAME}.part"
+          ls -lh release_parts/
+
+          VERSION_TAG="v1.7-${GITHUB_RUN_NUMBER}"
+          if [ -f "config.json" ]; then
+            CFG_VER=$(python3 -c 'import json;print(json.load(open("config.json")).get("version",""))' 2>/dev/null || true)
+            [ -n "$CFG_VER" ] && VERSION_TAG="v${CFG_VER}-${GITHUB_RUN_NUMBER}"
+          fi
+
+          if ! gh release view "$VERSION_TAG" >/dev/null 2>&1; then
+            gh release create "$VERSION_TAG" \
+              --title "BROM Build (${VERSION_TAG})" \
+              --notes "Split release parts for ${BASE_NAME} (run #${GITHUB_RUN_NUMBER})."
+          fi
+
+          gh release upload "$VERSION_TAG" release_parts/* --clobber
+
       - name: Publish to Hugging Face
         if: inputs.publish
         env:
