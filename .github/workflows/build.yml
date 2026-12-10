@@ -229,9 +229,10 @@ jobs:
           path: dist/*
           retention-days: 7
 
-      - name: Upload to Pixeldrain
+      - name: Upload to Gofile
+        continue-on-error: true
         env:
-          PIXELDRAIN_API_KEY: ${{ secrets.PIXELDRAIN_API_KEY }}
+          GOFILE_API_TOKEN: ${{ secrets.GOFILE_API_TOKEN }}
         run: |
           set -euo pipefail
           TARGET_FILE=$(find dist -maxdepth 1 -type f -name 'BROM_v*.zip' | head -n 1 || true)
@@ -241,25 +242,32 @@ jobs:
           fi
 
           FILE_NAME=$(basename "$TARGET_FILE")
-          RESP_FILE="/tmp/pixeldrain_upload.json"
-          CURL_AUTH=()
-          if [ -n "$PIXELDRAIN_API_KEY" ]; then
-            CURL_AUTH=(-u ":${PIXELDRAIN_API_KEY}")
+          RESP_FILE="/tmp/gofile_upload.json"
+          CLEAN_TOKEN=$(printf '%s' "$GOFILE_API_TOKEN" | tr -d '[:space:]')
+          AUTH_ARGS=()
+          if [ -n "$CLEAN_TOKEN" ]; then
+            AUTH_ARGS=(-H "Authorization: Bearer ${CLEAN_TOKEN}")
           fi
 
-          echo "Uploading $FILE_NAME to Pixeldrain..."
-          curl -fL --retry 3 --retry-delay 5 \
-            -X PUT "${CURL_AUTH[@]}" \
-            -T "$TARGET_FILE" \
+          echo "Uploading $FILE_NAME to Gofile..."
+          curl -fsSL --retry 3 --retry-delay 5 \
+            -X POST "${AUTH_ARGS[@]}" \
+            -F "file=@${TARGET_FILE}" \
             -o "$RESP_FILE" \
-            "https://pixeldrain.com/api/file/${FILE_NAME}"
+            "https://upload.gofile.io/uploadfile"
 
           cat "$RESP_FILE"
-          FILE_ID=$(jq -r '.id // empty' "$RESP_FILE")
-          if [ -n "$FILE_ID" ]; then
+          STATUS=$(jq -r '.status // empty' "$RESP_FILE" 2>/dev/null || true)
+          if [ "$STATUS" != "ok" ]; then
+            echo "Gofile upload did not return status ok."
+            exit 1
+          fi
+
+          DL_PAGE=$(jq -r '.data.downloadPage // empty' "$RESP_FILE" 2>/dev/null || true)
+          if [ -n "$DL_PAGE" ]; then
             echo ""
             echo "=================================================="
-            echo "Pixeldrain URL: https://pixeldrain.com/u/${FILE_ID}"
+            echo "Gofile URL: ${DL_PAGE}"
             echo "=================================================="
           fi
 
