@@ -187,13 +187,36 @@ jobs:
       - name: Collect artifacts
         run: |
           set -euo pipefail
+          rm -rf dist
           mkdir -p dist
-          find out -name 'BROM_v*.zip' -exec cp {} dist/ \;
+
+          ZIP_SRC=$(find out -name 'BROM_v*.zip' | head -n 1 || true)
           SUPER_SRC=$(find out -name 'super.img' | head -n 1 || true)
-          if [ -n "$SUPER_SRC" ] && [ -f "$SUPER_SRC" ]; then
-            xz -T0 -9 -c "$SUPER_SRC" > dist/super.img.xz
+
+          if [ -z "$ZIP_SRC" ] || [ ! -f "$ZIP_SRC" ]; then
+            echo "BROM zip not found in out/"
+            exit 1
           fi
+
+          if [ -z "$SUPER_SRC" ] || [ ! -f "$SUPER_SRC" ]; then
+            echo "super.img not found in out/"
+            exit 1
+          fi
+
+          ZIP_NAME=$(basename "$ZIP_SRC")
+          cp -f "$ZIP_SRC" "dist/$ZIP_NAME"
+
+          # إزالة الأقسام المدمجة مسبقاً من داخل الـ ZIP ثم إضافة super.img
+          zip -d "dist/$ZIP_NAME" \
+            odm.img vendor.img product.img system_ext.img system.img >/dev/null 2>&1 || true
+
+          (
+            cd "$(dirname "$SUPER_SRC")"
+            zip -g "$OLDPWD/dist/$ZIP_NAME" "$(basename "$SUPER_SRC")"
+          )
+
           ls -lh dist
+          unzip -l "dist/$ZIP_NAME" | grep -E 'super\.img|odm\.img|vendor\.img|product\.img|system_ext\.img|system\.img' || true
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
