@@ -60,9 +60,9 @@ jobs:
 
       - name: Download firmware (supers)
         env:
-          DONOR_SUPER_URL: "https://huggingface.co/datasets/EllaTheGirl/BROM-base-images/resolve/main/super.img.xz"
-          STOCK_A04_SUPER_URL: "https://huggingface.co/datasets/EllaTheGirl/BROM-base-images/resolve/main/super.img.xz"
-          STOCK_A04E_VENDOR_URL: "https://huggingface.co/datasets/EllaTheGirl/BROM-base-images/resolve/main/vendor.img.xz"
+          DONOR_SUPER_URL: "https://huggingface.co/datasets/EllaTheGirl/BROM-base-images/resolve/main/donor_super.img.xz"
+          STOCK_A04_SUPER_URL: "https://huggingface.co/datasets/EllaTheGirl/BROM-base-images/resolve/main/a04_super.img.xz"
+          STOCK_A04E_VENDOR_URL: "https://huggingface.co/datasets/EllaTheGirl/BROM-base-images/resolve/main/a04e_vendor.img.xz"
         run: |
           set -euo pipefail
           mkdir -p donor stock/target/a04 stock/target/a04e
@@ -154,10 +154,10 @@ jobs:
                 e2fsck -f -y "$R" || true
                 resize2fs -M "$R" || true
               fi
-              Z=$(stat -c\%s "$R")
+              Z=$(stat -c%s "$R")
               TB=$((TB + Z))
               PA="$PA --partition ${p}:readonly:${Z}:main --image ${p}=${R}"
-              echo "Added partition $p ($Z bytes) from$target_dir"
+              echo "Added partition $p ($Z bytes) from $target_dir"
             done
 
             if [ -n "$PA" ]; then
@@ -180,3 +180,23 @@ jobs:
       - name: Collect artifacts
         run: |
           mkdir -p dist
+          find out -name 'BROM_v*.zip' -exec cp {} dist/ \;
+          find out -name 'super.img' -exec cp {} dist/ \;
+          ls -lh dist
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: BROM-${{ inputs.device }}
+          path: dist/*
+          retention-days: 7
+
+      - name: Publish to Hugging Face
+        if: inputs.publish
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          pip install --user huggingface_hub
+          HF_TOKEN="$HF_TOKEN" python3 tools/upload_hf.py \
+            --version "$(python3 -c 'import json;print(json.load(open("config.json"))["version"])')" \
+            --publish
