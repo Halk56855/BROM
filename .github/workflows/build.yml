@@ -131,16 +131,21 @@ jobs:
           fi
 
           mkdir -p out/super_build /tmp/raw_parts
-          for target_dir in out out/*; do
+          ZIP_FILE=$(find out -name 'BROM_v*.zip' | head -n 1 || true)
+          if [ -n "$ZIP_FILE" ]; then
+            for p in odm vendor product system_ext system; do
+              unzip -o "$ZIP_FILE" "${p}.img" -d out/super_build/ >/dev/null 2>&1 || true
+            done
+          fi
+
+          for target_dir in out/super_build out out/*; do
             [ -d "$target_dir" ] || continue
-            if [ -f "$target_dir/super.img" ]; then
-              echo "super.img already exists in $target_dir"
-              continue
-            fi
+            [ "$target_dir" = "out/super_build" ] || [ -f "$target_dir/system.img" ] || continue
+            [ -f "$target_dir/super.img" ] && continue
 
             TB=0
             PA=""
-            for p in system vendor product system_ext odm; do
+            for p in odm vendor product system_ext system; do
               S="$target_dir/${p}.img"
               [ -f "$S" ] || continue
               R="/tmp/raw_parts/${p}.img"
@@ -150,10 +155,6 @@ jobs:
               else
                 cp -f "$S" "$R"
               fi
-              if blkid "$R" 2>/dev/null | grep -qi "ext"; then
-                e2fsck -f -y "$R" || true
-                resize2fs -M "$R" || true
-              fi
               Z=$(stat -c%s "$R")
               TB=$((TB + Z))
               PA="$PA --partition ${p}:readonly:${Z}:main --image ${p}=${R}"
@@ -161,7 +162,12 @@ jobs:
             done
 
             if [ -n "$PA" ]; then
-              GM=$((TB + 268435456))
+              MAX_GROUP=7025459200
+              if [ "$TB" -gt "$MAX_GROUP" ]; then
+                GM=$((TB + 268435456))
+              else
+                GM="$MAX_GROUP"
+              fi
               SS=$((GM + 16777216))
               "$LPMAKE_BIN" \
                 --metadata-size 65536 \
@@ -174,6 +180,7 @@ jobs:
                 --output "$target_dir/super.img"
               echo "Generated $target_dir/super.img:"
               ls -lh "$target_dir/super.img"
+              break
             fi
           done
 
