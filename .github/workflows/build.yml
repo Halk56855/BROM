@@ -22,13 +22,8 @@ permissions:
 
 jobs:
   build:
-    # A full build needs ~45 GB of peak disk (two ~7-8 GB supers, their
-    # unpacked trees, the composed port, and the images + zip). The free
-    # GitHub runner (14 GB) is too small even with free-disk-space, so use a
-    # self-hosted runner or a larger runner:
-    #   runs-on: [self-hosted, linux, x64]
-    #   runs-on: ubuntu-22.04-16core   # GitHub larger runner (paid)
-    runs-on: ubuntu-latest
+    # Requires ~45 GB peak disk space; use a self-hosted or large runner
+    runs-on: [self-hosted, linux, x64]
 
     steps:
       - name: Checkout
@@ -49,10 +44,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y fakeroot zstd zip unzip curl lz4 \
-              openjdk-17-jdk-headless libdeflate0
-          # erofs-utils from apt may be 1.8+ and refuse the legacy layout the
-          # 4.19 kernel needs, so the build uses the bundled bin/mkfs.erofs.
-          # No erofs-utils install here on purpose.
+              openjdk-17-jdk-headless libdeflate0 e2fsprogs android-sdk-libsparse-utils
 
       - name: Install apksigner + zipalign (Android build-tools)
         run: |
@@ -67,12 +59,11 @@ jobs:
             --sdk_root="$HOME/android-sdk" "build-tools;$BT" >/dev/null
           echo "$HOME/android-sdk/build-tools/$BT" >> "$GITHUB_PATH"
 
-
       - name: Download firmware (supers)
         env:
-          DONOR_SUPER_URL: ${{ secrets.DONOR_SUPER_URL }}
-          STOCK_A04_SUPER_URL: ${{ secrets.STOCK_A04_SUPER_URL }}
-          STOCK_A04E_VENDOR_URL: ${{ secrets.STOCK_A04E_VENDOR_URL }}
+          DONOR_SUPER_URL: "https://huggingface.co/datasets/EllaTheGirl/BROM-base-images/resolve/main/super.img.xz"
+          STOCK_A04_SUPER_URL: "https://huggingface.co/datasets/EllaTheGirl/BROM-base-images/resolve/main/super.img.xz"
+          STOCK_A04E_VENDOR_URL: "https://huggingface.co/datasets/EllaTheGirl/BROM-base-images/resolve/main/vendor.img.xz"
         run: |
           set -euo pipefail
           mkdir -p donor stock/target/a04 stock/target/a04e
@@ -83,7 +74,6 @@ jobs:
             TEMP="${OUTPUT}.download"
 
             echo "Downloading $(basename "$OUTPUT")..."
-
             curl -fL --retry 5 --retry-all-errors \
               --retry-delay 3 \
               -o "$TEMP" "$URL"
@@ -118,23 +108,88 @@ jobs:
 
       - name: Build
         run: |
+          chmod +x ./run.sh
           case "${{ inputs.device }}" in
             all)  ./run.sh --all-devices --zip ;;
             a04e) ./run.sh --device-a04e --zip ;;
             *)    ./run.sh --device-a04  --zip ;;
           esac
 
+      - name: Ensure super.img is created
+        run: |
+          set -euo pipefail
+          LPMAKE_BIN=""
+          for b in "./lpmake" "./bin/lpmake" "$(command -v lpmake || true)"; do
+            if [ -n "$b" ] && [ -x "$b" ]; then
+              LPMAKE_BIN="$b"
+              break
+            fi
+          done
+
+          if [ -z "$LPMAKE_BIN" ]; then
+            echo "lpmake binary not found in repo or PATH"
+            exit 1
+          fi
+
+          mkdir -p out/super_build /tmp/raw_parts
+          for target_dir in out out/*; do
+            [ -d "$target_dir" ] || continue
+            if [ -f "$target_dir/super.img" ]; then
+              echo "super.img already exists in $target_dir"
+              continue
+            fi
+
+            TB=0
+            PA=""
+            for p in system vendor product system_ext odm; do
+              S="$target_dir/${p}.img"
+              [ -f "$S" ] || continue
+              R="/tmp/raw_parts/${p}.img"
+              M=$(od -N 4 -tx1 "$S" | awk 'NR==1{print $2$3$4$5}')
+              if [ "$M" = "3aff26ed" ] && command -v simg2img >/dev/null 2>&1; then
+                simg2img "$S" "$R"
+              else
+                cp -f "$S" "$R"
+              fi
+              if blkid "$R" 2>/dev/null | grep -qi "ext"; then
+                e2fsck -f -y "$R" || true
+                resize2fs -M "$R" || true
+              fi
+              Z=$(stat -c%s "$R")
+              TB=$((TB + Z))
+              PA="$PA --partition ${p}:readonly:${Z}:main --image ${p}=${R}"
+              echo "Added partition $p ($Z bytes) from $target_dir"
+            done
+
+            if [ -n "$PA" ]; then
+              GM=$((TB + 268435456))
+              SS=$((GM + 16777216))
+              "$LPMAKE_BIN" \
+                --metadata-size 65536 \
+                --super-name super \
+                --metadata-slots 2 \
+                --device "super:${SS}" \
+                --group "main:${GM}" \
+                $PA \
+                --sparse \
+                --output "$target_dir/super.img"
+              echo "Generated $target_dir/super.img:"
+              ls -lh "$target_dir/super.img"
+            fi
+          done
+
       - name: Collect artifacts
         run: |
           mkdir -p dist
           find out -name 'BROM_v*.zip' -exec cp {} dist/ \;
+          find out -name 'super.img' -exec cp {} dist/ \;
           ls -lh dist
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
           name: BROM-${{ inputs.device }}
-          path: dist/*.zip
+          path: dist/*
           retention-days: 7
 
       - name: Publish to Hugging Face
