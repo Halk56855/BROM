@@ -1,0 +1,353 @@
+name: GSI ROM
+
+on:
+  workflow_dispatch:
+    inputs:
+      device:
+        description: Device to build
+        required: true
+        type: choice
+        default: a04
+        options:
+          - a04
+          - a04e
+          - all
+      publish:
+        description: Upload the zip to Hugging Face after building
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Free disk space
+        uses: jlumbroso/free-disk-space@main
+        with:
+          tool-cache: false
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: false
+          swap-storage: true
+
+      - name: Install host dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y fakeroot zstd zip unzip curl lz4 jq e2fsprogs
+
+          sudo apt-get install -y openjdk-17-jdk-headless \
+            || sudo apt-get install -y openjdk-21-jdk-headless \
+            || sudo apt-get install -y default-jdk-headless
+
+          sudo apt-get install -y android-sdk-libsparse-utils \
+            || sudo apt-get install -y android-tools \
+            || true
+
+          sudo apt-get install -y libdeflate0 \
+            || sudo apt-get install -y libdeflate-dev \
+            || true
+
+      - name: Install apksigner + zipalign (Android build-tools)
+        run: |
+          set -e
+          BT=34.0.0
+          mkdir -p "$HOME/android-sdk/cmdline-tools"
+          curl -sSLo /tmp/clt.zip \
+            https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+          unzip -q /tmp/clt.zip -d "$HOME/android-sdk/cmdline-tools"
+          mv "$HOME/android-sdk/cmdline-tools/cmdline-tools" "$HOME/android-sdk/cmdline-tools/latest"
+          yes | "$HOME/android-sdk/cmdline-tools/latest/bin/sdkmanager" \
+            --sdk_root="$HOME/android-sdk" "build-tools;$BT" >/dev/null
+          echo "$HOME/android-sdk/build-tools/$BT" >> "$GITHUB_PATH"
+
+      - name: Download firmware (supers)
+        env:
+          DONOR_SUPER_URL: "https://huggingface.co/datasets/EllaTheGirl/BROM-base-images/resolve/main/donor_super.img.xz"
+          STOCK_A04_SUPER_URL: "https://huggingface.co/datasets/EllaTheGirl/BROM-base-images/resolve/main/a04_super.img.xz"
+          STOCK_A04E_VENDOR_URL: "https://huggingface.co/datasets/EllaTheGirl/BROM-base-images/resolve/main/a04e_vendor.img.xz"
+        run: |
+          set -euo pipefail
+          mkdir -p donor stock/target/a04 stock/target/a04e
+
+          download_image() {
+            URL="$1"
+            OUTPUT="$2"
+            TEMP="${OUTPUT}.download"
+
+            echo "Downloading $(basename "$OUTPUT")..."
+            curl -fL --retry 5 --retry-all-errors \
+              --retry-delay 3 \
+              -o "$TEMP" "$URL"
+
+            if xz -t "$TEMP" 2>/dev/null; then
+              echo "Detected XZ compression. Decompressing..."
+              xz -dc "$TEMP" > "$OUTPUT"
+              rm -f "$TEMP"
+            else
+              echo "Uncompressed image detected."
+              mv "$TEMP" "$OUTPUT"
+            fi
+
+            echo "Successfully downloaded:"
+            ls -lh "$OUTPUT"
+          }
+
+          if [ -n "$DONOR_SUPER_URL" ]; then
+            download_image "$DONOR_SUPER_URL" donor/super.img
+          fi
+
+          if [ -n "$STOCK_A04_SUPER_URL" ]; then
+            download_image "$STOCK_A04_SUPER_URL" stock/target/a04/super.img
+          fi
+
+          if [ -n "$STOCK_A04E_VENDOR_URL" ]; then
+            download_image "$STOCK_A04E_VENDOR_URL" stock/target/a04e/vendor.img
+          fi
+
+          echo "===== Downloaded firmware ====="
+          ls -lh donor stock/target/a04 stock/target/a04e
+
+      - name: Build
+        run: |
+          chmod +x ./run.sh
+          case "${{ inputs.device }}" in
+            all)  ./run.sh --all-devices --zip ;;
+            a04e) ./run.sh --device-a04e --zip ;;
+            *)    ./run.sh --device-a04  --zip ;;
+          esac
+
+      - name: Download and lightly convert system GSI to RW
+        env:
+          DERPFEST_SYSTEM_URL: "https://github.com/Doze-off/Derpfest_treble/releases/download/2026-12-04/Derpfest-17.0-GSI_treble_arm64-ab-GAPPS-20261204.img.xz"
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/gsi_system out/super_build
+
+          TEMP_XZ="/tmp/gsi_system/system.img.xz"
+          RAW_SYS="/tmp/gsi_system/system.img"
+
+          echo "Downloading Derpfest system GSI..."
+          curl -fL --retry 5 --retry-all-errors \
+            --retry-delay 3 \
+            -o "$TEMP_XZ" "$DERPFEST_SYSTEM_URL"
+
+          if xz -t "$TEMP_XZ" 2>/dev/null; then
+            echo "Decompressing system.img.xz..."
+            xz -dc "$TEMP_XZ" > "$RAW_SYS"
+          else
+            cp -f "$TEMP_XZ" "$RAW_SYS"
+          fi
+          rm -f "$TEMP_XZ"
+
+          # تحويل sparse إلى raw إذا لزم الأمر
+          MAGIC=$(od -N 4 -tx1 "$RAW_SYS" | awk 'NR==1{print $2$3$4$5}')
+          if [ "$MAGIC" = "3aff26ed" ] && command -v simg2img >/dev/null 2>&1; then
+            echo "Converting sparse system.img to raw..."
+            simg2img "$RAW_SYS" "${RAW_SYS}.raw"
+            mv -f "${RAW_SYS}.raw" "$RAW_SYS"
+          fi
+
+          # تحويل مخفف إلى RW فقط إذا كان نظام الملفات ext4/ext2/ext3
+          if command -v tune2fs >/dev/null 2>&1 && tune2fs -l "$RAW_SYS" >/dev/null 2>&1; then
+            echo "Detected ext filesystem -> applying lightweight RW adjustment..."
+            e2fsck -f -y "$RAW_SYS" >/dev/null 2>&1 || true
+            resize2fs "$RAW_SYS" >/dev/null 2>&1 || true
+            e2fsck -f -y "$RAW_SYS" >/dev/null 2>&1 || true
+          else
+            echo "System image is not ext4 (e.g. EROFS/F2FS); skipping ext RW conversion safely."
+          fi
+
+          echo "Prepared system.img size:"
+          ls -lh "$RAW_SYS"
+
+      - name: Ensure super.img is created
+        run: |
+          set -euo pipefail
+          LPMAKE_BIN=""
+          for b in "./lpmake" "./bin/lpmake" "$(command -v lpmake || true)"; do
+            if [ -n "$b" ] && [ -x "$b" ]; then
+              LPMAKE_BIN="$b"
+              break
+            fi
+          done
+
+          if [ -z "$LPMAKE_BIN" ]; then
+            echo "lpmake binary not found in repo or PATH"
+            exit 1
+          fi
+
+          REPLACEMENT_SYS="/tmp/gsi_system/system.img"
+          if [ ! -f "$REPLACEMENT_SYS" ]; then
+            echo "Replacement system.img not found at $REPLACEMENT_SYS"
+            exit 1
+          fi
+
+          mkdir -p out/super_build /tmp/raw_parts
+          ZIP_FILE=$(find out -name 'BROM_v*.zip' | head -n 1 || true)
+          if [ -n "$ZIP_FILE" ]; then
+            # استخراج odm و vendor فقط (استبعاد product و system_ext و system الأصلي)
+            for p in odm vendor; do
+              unzip -o "$ZIP_FILE" "${p}.img" -d out/super_build/ >/dev/null 2>&1 || true
+            done
+          fi
+
+          cp -f "$REPLACEMENT_SYS" "out/super_build/system.img"
+
+          for target_dir in out/super_build out out/*; do
+            [ -d "$target_dir" ] || continue
+            [ "$target_dir" = "out/super_build" ] || [ -f "$target_dir/vendor.img" ] || [ -f "$target_dir/odm.img" ] || continue
+
+            if [ "$target_dir" != "out/super_build" ]; then
+              rm -f "$target_dir/product.img" "$target_dir/system_ext.img"
+              cp -f "$REPLACEMENT_SYS" "$target_dir/system.img"
+            fi
+            rm -f "$target_dir/super.img"
+
+            TB=0
+            PA=""
+            # بناء super بدون product و system_ext مع system البديل
+            for p in odm vendor system; do
+              S="$target_dir/${p}.img"
+              [ -f "$S" ] || continue
+              R="/tmp/raw_parts/${p}.img"
+              M=$(od -N 4 -tx1 "$S" | awk 'NR==1{print $2$3$4$5}')
+              if [ "$M" = "3aff26ed" ] && command -v simg2img >/dev/null 2>&1; then
+                simg2img "$S" "$R"
+              else
+                cp -f "$S" "$R"
+              fi
+              Z=$(stat -c%s "$R")
+              TB=$((TB + Z))
+              PA="$PA --partition ${p}:readonly:${Z}:main --image ${p}=${R}"
+              echo "Added partition $p ($Z bytes) from $target_dir"
+            done
+
+            if [ -n "$PA" ]; then
+              MAX_GROUP=7025459200
+              if [ "$TB" -gt "$MAX_GROUP" ]; then
+                GM=$((TB + 268435456))
+              else
+                GM="$MAX_GROUP"
+              fi
+              SS=$((GM + 16777216))
+              "$LPMAKE_BIN" \
+                --metadata-size 65536 \
+                --super-name super \
+                --metadata-slots 2 \
+                --device "super:${SS}" \
+                --group "main:${GM}" \
+                $PA \
+                --sparse \
+                --output "$target_dir/super.img"
+              echo "Generated $target_dir/super.img:"
+              ls -lh "$target_dir/super.img"
+              break
+            fi
+          done
+
+      - name: Collect artifacts
+        run: |
+          set -euo pipefail
+          rm -rf dist /tmp/super_pack
+          mkdir -p dist /tmp/super_pack
+
+          ZIP_SRC=$(find out -name 'BROM_v*.zip' | head -n 1 || true)
+          SUPER_SRC=$(find out -name 'super.img' | head -n 1 || true)
+
+          if [ -z "$ZIP_SRC" ] || [ ! -f "$ZIP_SRC" ]; then
+            echo "BROM zip not found in out/"
+            exit 1
+          fi
+
+          if [ -z "$SUPER_SRC" ] || [ ! -f "$SUPER_SRC" ]; then
+            echo "super.img not found in out/"
+            exit 1
+          fi
+
+          # ضغط super.img بأقصى ضغط xz كملف واحد بدون تقسيم ثم دمجه داخل الأرشيف
+          xz -T0 -9e -c "$SUPER_SRC" > /tmp/super_pack/super.img.xz
+
+          ZIP_NAME=$(basename "$ZIP_SRC")
+          cp -f "$ZIP_SRC" "dist/$ZIP_NAME"
+
+          # إزالة الأقسام الفردية و product و system_ext من داخل الأرشيف قبل إضافة super.img.xz
+          zip -d "dist/$ZIP_NAME" \
+            odm.img vendor.img product.img system_ext.img system.img super.img >/dev/null 2>&1 || true
+
+          (
+            cd /tmp/super_pack
+            zip -g "$OLDPWD/dist/$ZIP_NAME" "super.img.xz"
+          )
+
+          rm -rf /tmp/super_pack
+          ls -lh dist
+          unzip -l "dist/$ZIP_NAME" | grep -E 'super\.img|odm\.img|vendor\.img|product\.img|system_ext\.img|system\.img' || true
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: GSI-ROM-${{ inputs.device }}
+          path: dist/*
+          retention-days: 7
+
+      - name: Upload to Gofile
+        continue-on-error: true
+        env:
+          GOFILE_API_TOKEN: ${{ secrets.GOFILE_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          TARGET_FILE=$(find dist -maxdepth 1 -type f -name 'BROM_v*.zip' | head -n 1 || true)
+          if [ -z "$TARGET_FILE" ] || [ ! -f "$TARGET_FILE" ]; then
+            echo "BROM zip not found in dist/"
+            exit 1
+          fi
+
+          FILE_NAME=$(basename "$TARGET_FILE")
+          RESP_FILE="/tmp/gofile_upload.json"
+          CLEAN_TOKEN=$(printf '%s' "$GOFILE_API_TOKEN" | tr -d '[:space:]')
+          AUTH_ARGS=()
+          if [ -n "$CLEAN_TOKEN" ]; then
+            AUTH_ARGS=(-H "Authorization: Bearer ${CLEAN_TOKEN}")
+          fi
+
+          echo "Uploading $FILE_NAME to Gofile..."
+          curl -fsSL --retry 3 --retry-delay 5 \
+            -X POST "${AUTH_ARGS[@]}" \
+            -F "file=@${TARGET_FILE}" \
+            -o "$RESP_FILE" \
+            "https://upload.gofile.io/uploadfile"
+
+          cat "$RESP_FILE"
+          STATUS=$(jq -r '.status // empty' "$RESP_FILE" 2>/dev/null || true)
+          if [ "$STATUS" != "ok" ]; then
+            echo "Gofile upload did not return status ok."
+            exit 1
+          fi
+
+          DL_PAGE=$(jq -r '.data.downloadPage // empty' "$RESP_FILE" 2>/dev/null || true)
+          if [ -n "$DL_PAGE" ]; then
+            echo ""
+            echo "=================================================="
+            echo "Gofile URL: ${DL_PAGE}"
+            echo "=================================================="
+          fi
+
+      - name: Publish to Hugging Face
+        if: inputs.publish
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          pip install --user huggingface_hub
+          HF_TOKEN="$HF_TOKEN" python3 tools/upload_hf.py \
+            --version "$(python3 -c 'import json;print(json.load(open("config.json"))["version"])')" \
+            --publish
