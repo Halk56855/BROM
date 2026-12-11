@@ -43,7 +43,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y fakeroot zstd zip unzip curl lz4 jq e2fsprogs
+          sudo apt-get install -y fakeroot zstd zip unzip curl lz4 jq e2fsprogs erofs-utils
 
           sudo apt-get install -y openjdk-17-jdk-headless \
             || sudo apt-get install -y openjdk-21-jdk-headless \
@@ -126,15 +126,17 @@ jobs:
             *)    ./run.sh --device-a04  --zip ;;
           esac
 
-      - name: Download and lightly convert system GSI to RW
+      - name: Download and build compact RW ext4 system GSI
         env:
           DERPFEST_SYSTEM_URL: "https://github.com/Doze-off/Derpfest_treble/releases/download/2026-12-04/Derpfest-17.0-GSI_treble_arm64-ab-GAPPS-20261204.img.xz"
+          RW_MARGIN_MB: "128"
         run: |
           set -euo pipefail
-          mkdir -p /tmp/gsi_system out/super_build
+          mkdir -p /tmp/gsi_system /tmp/erofs_extract out/super_build
 
           TEMP_XZ="/tmp/gsi_system/system.img.xz"
           RAW_SYS="/tmp/gsi_system/system.img"
+          COMPACT_EXT4="/tmp/gsi_system/system_compact_ext4.img"
 
           echo "Downloading Derpfest system GSI..."
           curl -fL --retry 5 --retry-all-errors \
@@ -157,17 +159,44 @@ jobs:
             mv -f "${RAW_SYS}.raw" "$RAW_SYS"
           fi
 
-          # تحويل مخفف إلى RW فقط إذا كان نظام الملفات ext4/ext2/ext3
-          if command -v tune2fs >/dev/null 2>&1 && tune2fs -l "$RAW_SYS" >/dev/null 2>&1; then
-            echo "Detected ext filesystem -> applying lightweight RW adjustment..."
+          if fsck.erofs --extract=/tmp/erofs_extract "$RAW_SYS" >/dev/null 2>&1; then
+            echo "EROFS detected -> building minimal RW ext4 image..."
+            EXTRACTED_BYTES=$(du -sb /tmp/erofs_extract | awk '{print $1}')
+            # حجم ابتدائي بحجم البيانات + هامش صغير للملفات الوصفية ثم تقليص ثم إضافة هامش RW خفيف
+            INIT_MB=$(( (EXTRACTED_BYTES / 1048576) + 96 ))
+            truncate -s "${INIT_MB}M" "$COMPACT_EXT4"
+            mkfs.ext4 -F -d /tmp/erofs_extract "$COMPACT_EXT4" >/dev/null
+            rm -rf /tmp/erofs_extract
+
+            e2fsck -f -y "$COMPACT_EXT4" >/dev/null 2>&1 || true
+            # تقليص الكتل غير المستخدمة إلى الحد الأدنى ثم إضافة هامش RW_MARGIN_MB
+            resize2fs -M "$COMPACT_EXT4" >/dev/null 2>&1 || true
+            MIN_BYTES=$(stat -c%s "$COMPACT_EXT4")
+            FINAL_BYTES=$(( MIN_BYTES + RW_MARGIN_MB * 1048576 ))
+            # محاذاة إلى مضاعفات 4MB
+            FINAL_BYTES=$(( ((FINAL_BYTES + 4194303) / 4194304) * 4194304 ))
+            truncate -s "$FINAL_BYTES" "$COMPACT_EXT4"
+            resize2fs "$COMPACT_EXT4" >/dev/null 2>&1 || true
+            e2fsck -f -y "$COMPACT_EXT4" >/dev/null 2>&1 || true
+
+            mv -f "$COMPACT_EXT4" "$RAW_SYS"
+          elif command -v tune2fs >/dev/null 2>&1 && tune2fs -l "$RAW_SYS" >/dev/null 2>&1; then
+            echo "ext filesystem detected -> shrinking and applying lightweight RW margin..."
             e2fsck -f -y "$RAW_SYS" >/dev/null 2>&1 || true
+            resize2fs -M "$RAW_SYS" >/dev/null 2>&1 || true
+            MIN_BYTES=$(stat -c%s "$RAW_SYS")
+            FINAL_BYTES=$(( MIN_BYTES + RW_MARGIN_MB * 1048576 ))
+            FINAL_BYTES=$(( ((FINAL_BYTES + 4194303) / 4194304) * 4194304 ))
+            truncate -s "$FINAL_BYTES" "$RAW_SYS"
             resize2fs "$RAW_SYS" >/dev/null 2>&1 || true
             e2fsck -f -y "$RAW_SYS" >/dev/null 2>&1 || true
           else
-            echo "System image is not ext4 (e.g. EROFS/F2FS); skipping ext RW conversion safely."
+            echo "Unknown filesystem; keeping original image."
           fi
 
-          echo "Prepared system.img size:"
+          # تفريغ مساحة مؤقتة إضافية في الـ runner لتفادي امتلاء القرص
+          rm -rf /tmp/erofs_extract "$COMPACT_EXT4"
+          echo "Compact RW system.img size:"
           ls -lh "$RAW_SYS"
 
       - name: Ensure super.img is created
@@ -195,7 +224,6 @@ jobs:
           mkdir -p out/super_build /tmp/raw_parts
           ZIP_FILE=$(find out -name 'BROM_v*.zip' | head -n 1 || true)
           if [ -n "$ZIP_FILE" ]; then
-            # استخراج odm و vendor فقط (استبعاد product و system_ext و system الأصلي)
             for p in odm vendor; do
               unzip -o "$ZIP_FILE" "${p}.img" -d out/super_build/ >/dev/null 2>&1 || true
             done
@@ -215,7 +243,6 @@ jobs:
 
             TB=0
             PA=""
-            # بناء super بدون product و system_ext مع system البديل
             for p in odm vendor system; do
               S="$target_dir/${p}.img"
               [ -f "$S" ] || continue
@@ -274,13 +301,11 @@ jobs:
             exit 1
           fi
 
-          # ضغط super.img بأقصى ضغط xz كملف واحد بدون تقسيم ثم دمجه داخل الأرشيف
           xz -T0 -9e -c "$SUPER_SRC" > /tmp/super_pack/super.img.xz
 
           ZIP_NAME=$(basename "$ZIP_SRC")
           cp -f "$ZIP_SRC" "dist/$ZIP_NAME"
 
-          # إزالة الأقسام الفردية و product و system_ext من داخل الأرشيف قبل إضافة super.img.xz
           zip -d "dist/$ZIP_NAME" \
             odm.img vendor.img product.img system_ext.img system.img super.img >/dev/null 2>&1 || true
 
