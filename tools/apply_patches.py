@@ -76,14 +76,29 @@ def replace_zip(archive: Path, patch_dir: Path, key: dict) -> None:
 
     if (patch_dir / "sign").is_file() or key.get("resign_all"):
         if archive.suffix == ".apk":
+            zipalign_bin = shutil.which("zipalign")
+            apksigner_bin = shutil.which("apksigner")
+            ks_path = Path(key["ks"])
+
+            if not zipalign_bin or not apksigner_bin:
+                log(
+                    f"WARNING: skipping zipalign/apksigner for {archive} "
+                    f"(zipalign={zipalign_bin}, apksigner={apksigner_bin})"
+                )
+                return
+
+            if not ks_path.is_file():
+                log(f"WARNING: skipping signing for {archive}, keystore not found: {ks_path}")
+                return
+
             signed = archive.with_suffix(".aligned.apk")
-            subprocess.run(["zipalign", "-p", "-f", "4", str(archive), str(signed)], check=True)
+            subprocess.run([zipalign_bin, "-p", "-f", "4", str(archive), str(signed)], check=True)
             signed.replace(archive)
             subprocess.run(
                 [
-                    "apksigner",
+                    apksigner_bin,
                     "sign",
-                    "--ks", key["ks"],
+                    "--ks", str(ks_path),
                     "--ks-key-alias", key["alias"],
                     "--ks-pass", f"pass:{key['pass']}",
                     "--key-pass", f"pass:{key['pass']}",
