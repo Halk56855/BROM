@@ -1,30 +1,28 @@
---- /home/qoij/BROM/tmp/donor/system/system/system/etc/selinux/plat_sepolicy.cil	2026-11-22 13:13:35.266739879 +0100
-+++ /home/qoij/BROM/patches/tree/system/system/etc/selinux/plat_sepolicy.cil	2026-11-22 12:59:04.557937643 +0100
+--- a/system/system/etc/selinux/plat_sepolicy.cil
++++ b/system/system/etc/selinux/plat_sepolicy.cil
 @@ -33890,3 +33890,27 @@
  ;     typeattribute { system_property_type && vendor_property_type } system_and_vendor_property_type;
  (typeattribute system_and_vendor_property_type)
  (typeattributeset system_and_vendor_property_type ((and (system_property_type) (vendor_property_type))))
 +
-+; bring-up: bpf.progs_loaded gate (A15 netd aborts without it; our 4.19 kernel rejects
-+; the A15 BTF so the real loader cannot set it)
++; bring-up: bpf.progs_loaded gate (netd aborts without it on 4.19 kernel)
 +(allow init bpf_progs_loaded_prop (property_service (set)))
 +(allow shell bpf_progs_loaded_prop (property_service (set)))
 +(allow shell bpf_progs_loaded_prop (file (read getattr map open)))
 +(allow gpuservice bpf_progs_loaded_prop (file (read getattr map open)))
 +(allow gpuservice bpf_progs_loaded_prop (property_service (set)))
 +(allow netd bpf_progs_loaded_prop (file (read getattr map open)))
-+; bring-up: init must be able to create/fake /sys/fs/bpf/netd_shared/mainline_done
-+; (A15 netd's libnetd_updatable waits for that file; netbpfload can't pin it on 4.19)
++; bring-up: init creates/fakes /sys/fs/bpf/netd_shared/mainline_done on 4.19
 +(allow init bpffs_type (dir (write create setattr add_name remove_name search mounton)))
 +(allow init bpffs_type (file (read write create getattr setattr open map)))
 +(allow init fs_bpf_netd_shared (dir (write create setattr add_name remove_name search mounton)))
 +(allow init fs_bpf_netd_shared (file (read write create getattr setattr open map)))
 +; bring-up: init sets permissive mode early (see init.rc)
 +(allow init kernel (security (setenforce)))
-+; small gaps seen in dumps (harmless but noisy)
++; runtime selinux gaps
 +(allow zygote vendor_default_prop (file (read getattr open map)))
 +(allow system_server proc_pid_max (file (read getattr open map)))
 +(allow adbd adbd (process (setcurrent)))
 +
-+; --- port additions (Galaxy A04 OneUI 7 port) ---
++; --- BROM additions (Galaxy A04 ext4) ---
 +(allow system_app logpersistd_logging_prop (property_service (set)))
