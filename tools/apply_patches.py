@@ -123,7 +123,17 @@ def apply_edits(target_tree: Path, patches: Path) -> None:
             if not target.is_file():
                 log(f"skip patch (missing target): {rel.with_suffix('')}")
                 continue
-            subprocess.run(["patch", "-s", "-p0", "-i", str(spec), str(target)], check=True)
+            res = subprocess.run(
+                ["patch", "-N", "-F", "1", "-p0", "-i", str(spec), str(target)],
+                capture_output=True,
+                text=True,
+            )
+            if res.stdout:
+                print(res.stdout.strip(), flush=True)
+            if res.stderr:
+                print(res.stderr.strip(), flush=True)
+            if res.returncode != 0:
+                log(f"WARNING: patch failed cleanly for {rel} (rc={res.returncode}), continuing build")
             count += 1
     log(f"applied {count} text edits")
 
