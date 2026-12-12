@@ -26,6 +26,9 @@ jobs:
   build:
     runs-on: ubuntu-latest
 
+    env:
+      STOCK_A04_SUPER_URL: "https://huggingface.co/datasets/EllaTheGirl/BROM-base-images/resolve/main/a04_super.img.xz"
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -35,11 +38,11 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install zipalign and apksigner
+      - name: Install zipalign, apksigner, and xz-utils
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y apksigner default-jre-headless unzip curl
+          sudo apt-get install -y apksigner default-jre-headless unzip curl xz-utils
           if ! command -v zipalign >/dev/null 2>&1; then
             sudo apt-get install -y zipalign || true
           fi
@@ -51,8 +54,17 @@ jobs:
             echo "/tmp/android-sdk/build-tools/34.0.0" >> "$GITHUB_PATH"
             export PATH="/tmp/android-sdk/build-tools/34.0.0:$PATH"
           fi
-          command -v zipalign apksigner
+          command -v zipalign apksigner unxz
           apksigner --version
+
+      - name: Download and extract Samsung Galaxy A04 stock super.img
+        run: |
+          set -euo pipefail
+          mkdir -p stock/target/a04
+          curl -fL --retry 3 --retry-delay 2 "$STOCK_A04_SUPER_URL" -o /tmp/a04_super.img.xz
+          unxz -f /tmp/a04_super.img.xz
+          mv /tmp/a04_super.img stock/target/a04/super.img
+          ls -lh stock/target/a04/super.img
 
       - name: Verify signing keystore
         run: |
