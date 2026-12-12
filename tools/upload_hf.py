@@ -6,12 +6,12 @@ download URL is a plain CDN link that supports HTTP Range requests.
 
 Run it with the venv that has huggingface_hub installed:
 
-    BROM/bin/hf-venv/bin/python tools/upload_hf.py --version 1.6 --publish
+    bin/hf-venv/bin/python tools/upload_hf.py --version 1.6 --publish
 
 Config: ota/hf.json
 
     {
-      "repo": "qoij69/brom-ota",
+      "repo": "Halk56855/brom-ota",
       "repo_type": "dataset"
     }
 
@@ -28,9 +28,12 @@ import sys
 import urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-OUT = ROOT / "out" / "target"
+OUT = ROOT / "out"
+DIST = ROOT / "dist"
 OTA = ROOT / "ota"
 CONF = OTA / "hf.json"
+DEFAULT_OTA_REPO = os.environ.get("BROM_OTA_REPO", "Halk56855/brom-ota")
+DEFAULT_OTA_BRANCH = os.environ.get("BROM_OTA_BRANCH", "main")
 
 
 def human(n: float) -> str:
@@ -51,10 +54,10 @@ def sha256_of(path: pathlib.Path) -> str:
 
 def config() -> dict:
     if not CONF.is_file():
-        sys.exit("missing %s (see docs/HF.md)" % CONF)
-    conf = json.loads(CONF.read_text())
+        return {"repo": DEFAULT_OTA_REPO, "repo_type": "dataset"}
+    conf = json.loads(CONF.read_text(encoding="utf-8"))
     if not conf.get("repo"):
-        sys.exit("%s needs a repo id, e.g. \"qoij69/brom-ota\"" % CONF)
+        sys.exit(f'{CONF} needs a repo id, e.g. "{DEFAULT_OTA_REPO}"')
     conf.setdefault("repo_type", "dataset")
     return conf
 
@@ -79,7 +82,32 @@ def resolve_url(conf: dict, name: str) -> str:
         base += "/datasets"
     elif kind == "space":
         base += "/spaces"
-    return "%s/%s/resolve/main/%s?download=true" % (base, repo, name)
+    return f"{base}/{repo}/resolve/main/{name}?download=true"
+
+
+def find_device_zip(version: str, dev: str) -> pathlib.Path | None:
+    candidates = [
+        OUT / "target" / dev / f"BROM_v{version}_{dev}.zip",
+        OUT / dev / f"BROM_v{version}_{dev}.zip",
+        OUT / f"BROM_v{version}_{dev}.zip",
+        DIST / f"BROM_v{version}_{dev}.zip",
+    ]
+    found = next((p for p in candidates if p.is_file()), None)
+    if found:
+        return found
+
+    for base_dir in (OUT / "target" / dev, OUT, DIST):
+        if base_dir.is_dir():
+            matches = sorted(base_dir.rglob(f"BROM_v{version}*{dev}*.zip"))
+            if matches:
+                return matches[-1]
+
+    for base_dir in (OUT / "target" / dev, OUT, DIST):
+        if base_dir.is_dir():
+            matches = sorted(base_dir.rglob("BROM_v*.zip"))
+            if matches:
+                return matches[-1]
+    return None
 
 
 def verify(conf: dict, path: pathlib.Path) -> str:
@@ -106,25 +134,33 @@ def main() -> None:
     ap.add_argument("--version", required=True)
     ap.add_argument("--publish", action="store_true")
     ap.add_argument("--device", action="append", choices=["a04", "a04e"])
-    ap.add_argument("--private", action="store_true",
-                    help="create the repo private (downloads then need a token)")
+    ap.add_argument("--repo", default=None, help="override Hugging Face repo id")
+    ap.add_argument("--ota-repo", default=DEFAULT_OTA_REPO, help="OTA manifest repository")
+    ap.add_argument("--branch", default=DEFAULT_OTA_BRANCH, help="OTA manifest branch")
+    ap.add_argument(
+        "--private",
+        action="store_true",
+        help="create the repo private (downloads then need a token)",
+    )
     args = ap.parse_args()
 
     try:
         from huggingface_hub import HfApi
     except ImportError:
-        sys.exit("huggingface_hub missing - run this with bin/hf-venv/bin/python")
+        sys.exit("huggingface_hub missing - install huggingface_hub or run with your venv")
 
     conf = config()
+    if args.repo:
+        conf["repo"] = args.repo
     tok = token()
     api = HfApi(token=tok)
 
     files = {}
     for dev in (args.device or ["a04", "a04e"]):
-        zips = sorted((OUT / dev).glob("BROM_v%s_%s.zip" % (args.version, dev)))
-        if not zips:
-            sys.exit("missing %s/BROM_v%s_%s.zip" % (OUT / dev, args.version, dev))
-        files[dev] = zips[-1]
+        found = find_device_zip(args.version, dev)
+        if not found:
+            sys.exit(f"missing built zip for device '{dev}' (version {args.version})")
+        files[dev] = found
 
     total = sum(p.stat().st_size for p in files.values())
     print("BROM %s — %d file(s), %s total" % (args.version, len(files), human(total)))
@@ -134,8 +170,12 @@ def main() -> None:
 
     print("checking repo %s (%s)…" % (conf["repo"], conf["repo_type"]), end=" ", flush=True)
     try:
-        api.create_repo(conf["repo"], repo_type=conf["repo_type"],
-                        private=args.private, exist_ok=True)
+        api.create_repo(
+            conf["repo"],
+            repo_type=conf["repo_type"],
+            private=args.private,
+            exist_ok=True,
+        )
     except Exception as exc:
         sys.exit("\n  cannot create/access repo: %s" % exc)
     print("ok")
@@ -143,7 +183,7 @@ def main() -> None:
     links = {}
     if (OTA / "links.json").is_file():
         try:
-            links = json.loads((OTA / "links.json").read_text())
+            links = json.loads((OTA / "links.json").read_text(encoding="utf-8"))
         except json.JSONDecodeError:
             links = {}
 
@@ -160,7 +200,8 @@ def main() -> None:
         )
         links[dev] = verify(conf, path)
 
-    (OTA / "links.json").write_text(json.dumps(links, indent=2) + "\n")
+    OTA.mkdir(parents=True, exist_ok=True)
+    (OTA / "links.json").write_text(json.dumps(links, indent=2) + "\n", encoding="utf-8")
     print()
     print("Links")
     for dev, url in links.items():
@@ -169,10 +210,18 @@ def main() -> None:
 
     if args.publish:
         print()
-        subprocess.run([sys.executable, str(ROOT / "tools" / "publish.py"),
-                        "--version", args.version], check=True)
+        subprocess.run(
+            [
+                sys.executable,
+                str(ROOT / "tools" / "publish.py"),
+                "--version", args.version,
+                "--repo", args.ota_repo,
+                "--branch", args.branch,
+            ],
+            check=True,
+        )
         print()
-        print("Next: commit ota/latest.json + ota/notes to qoij69/brom-ota")
+        print(f"Next: commit ota/latest.json + ota/notes to {args.ota_repo}")
 
 
 if __name__ == "__main__":
