@@ -1,5 +1,5 @@
 #!/sbin/sh
-# One UI 7 (A15) port for Galaxy A04 - recovery flasher
+# BROM (ext4) recovery flasher for Galaxy A04 series
 
 OUTFD="$2"
 ZIP="$3"
@@ -21,13 +21,12 @@ command -v clear >/dev/null 2>&1 && clear
 ui_print ""
 ui_print "  =================================================="
 ui_print ""
-ui_print "        O n e   U I   7   -   A n d r o i d   1 5"
+ui_print "              B R O M   -   e x t 4"
 ui_print "        ------------------------------------------"
 ui_print "            @BRAND@  (@MODEL@)"
 ui_print ""
 ui_print "                    version @VERSION@"
 ui_print "                  release @DATE@"
-ui_print ""
 ui_print ""
 ui_print "  =================================================="
 ui_print ""
@@ -48,9 +47,9 @@ if [ "$DEV" != "$EXPECTED_DEVICE" ] && [ "$MODEL" != "$EXPECTED_MODEL" ]; then
   die "Wrong device: this ZIP is for $BRAND ($EXPECTED_MODEL / $EXPECTED_DEVICE),
      but this phone reports $MODEL / $DEV."
 fi
-[ -b /dev/block/by-name/boot ]                          || die "boot partition not found."
-[ -b /dev/block/mapper/system ]                         || die "system mapper not found."
-ok "$BRAND / dynamic partitions detected"
+[ -b /dev/block/by-name/boot ] || die "boot partition not found."
+[ -b /dev/block/by-name/super ] || [ -b /dev/block/mapper/system ] || die "super/system block device not found."
+ok "$BRAND / partitions detected"
 
 # --- helper: stream one image from the zip into a block device -----------
 flash_img() {
@@ -61,8 +60,7 @@ flash_img() {
   [ -n "$size" ] || die "$label: $img not found inside the zip"
   avail=$(blockdev --getsize64 "$dev" 2>/dev/null)
   if [ -n "$avail" ] && [ "$size" -gt "$avail" ]; then
-    die "$label: image ($size bytes) does not fit the partition ($avail bytes).
-     Flash this build with fastbootd instead (fastboot resize)."
+    die "$label: image ($size bytes) does not fit the partition ($avail bytes)."
   fi
 
   step "Flashing $label  ($((size/1048576)) MB)"
@@ -72,21 +70,31 @@ flash_img() {
   ok "$label written"
 }
 
-# --- flash logical partitions (system lives in super; never flash super) --
-flash_img odm.img        /dev/block/mapper/odm         "ODM"
-flash_img vendor.img     /dev/block/mapper/vendor      "Vendor"
-flash_img product.img    /dev/block/mapper/product     "Product"
-flash_img system_ext.img /dev/block/mapper/system_ext  "System Ext"
-flash_img system.img     /dev/block/mapper/system      "System"
+# --- flash super (compressed xz or raw) or individual ext4 partitions ------
+if unzip -l "$ZIP" "super.img.xz" >/dev/null 2>&1; then
+  [ -b /dev/block/by-name/super ] || die "super partition not found."
+  command -v xz >/dev/null 2>&1 || die "xz binary not found in recovery."
+  step "Flashing Super (ext4, xz compressed)"
+  unzip -p "$ZIP" "super.img.xz" | xz -dc | dd of=/dev/block/by-name/super bs=4M conv=fsync 2>/dev/null \
+      || die "Super: write failed"
+  sync
+  ok "Super written"
+elif unzip -l "$ZIP" "super.img" >/dev/null 2>&1; then
+  flash_img super.img /dev/block/by-name/super "Super"
+else
+  flash_img odm.img        /dev/block/mapper/odm         "ODM"
+  flash_img vendor.img     /dev/block/mapper/vendor      "Vendor"
+  flash_img product.img    /dev/block/mapper/product     "Product"
+  flash_img system_ext.img /dev/block/mapper/system_ext  "System Ext"
+  flash_img system.img     /dev/block/mapper/system      "System"
+fi
 
 # --- boot + AVB (physical partitions) -------------------------------------
-flash_img boot.img       /dev/block/by-name/boot       "Boot"
-# patched vbmeta: flags=3 (verity/verification disabled) - required for the
-# unsigned EROFS images, otherwise first-stage init aborts with
-# "verity: Hash device is too small" and /system never mounts.
+flash_img boot.img /dev/block/by-name/boot "Boot"
+# patched vbmeta: flags=3 (verity/verification disabled) - required for
+# modified ext4 images and custom boot/system state.
 flash_img vbmeta.img        /dev/block/by-name/vbmeta        "VBMeta"
 flash_img vbmeta_system.img /dev/block/by-name/vbmeta_system "VBMeta System"
-
 
 # --- optional custom boot logo (up_param) ---------------------------------
 if [ -e "$ZIP" ] && unzip -l "$ZIP" up_param.img >/dev/null 2>&1; then
@@ -132,7 +140,7 @@ ui_print "  =================================================="
 ui_print "                 F L A S H   D O N E"
 ui_print "  =================================================="
 ui_print ""
-ui_print "   Last step - wipe data (different Android version):"
+ui_print "   Last step - wipe data if coming from a clean flash:"
 ui_print "      Wipe  ->  Format Data  ->  type  \"yes\""
 ui_print "      then  Reboot  ->  System"
 ui_print ""
