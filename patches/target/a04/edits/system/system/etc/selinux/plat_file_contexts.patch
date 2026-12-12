@@ -1,5 +1,5 @@
---- /home/qoij/BROM/tmp/donor/system/system/system/etc/selinux/plat_file_contexts	2026-11-22 13:13:35.460732598 +0100
-+++ /home/qoij/BROM/patches/tree/system/system/etc/selinux/plat_file_contexts	2026-11-16 14:13:31.000000000 +0100
+--- a/system/system/etc/selinux/plat_file_contexts
++++ b/system/system/etc/selinux/plat_file_contexts
 @@ -668,6 +668,7 @@
  /data/cache/recovery(/.*)?	u:object_r:cache_recovery_file:s0
  /data/cache/backup_stage(/.*)?	u:object_r:cache_backup_file:s0
