@@ -1,5 +1,5 @@
---- /home/qoij/BROM/tmp/donor/system/system/system/build.prop	2026-11-22 13:13:34.340774600 +0100
-+++ /home/qoij/BROM/patches/tree/system/system/build.prop	2026-11-19 19:07:17.000000000 +0100
+--- a/system/system/build.prop
++++ b/system/system/build.prop
 @@ -3,10 +3,10 @@
  # These properties identify this partition image.
  ####################################
@@ -37,11 +37,11 @@
  ro.build.backported_fixes.alias_bitset.long_list=2
  # end of file
  
-+# adb bring-up qoij was here
++# adb bring-up for BROM (ext4)
 +persist.sys.usb.config=adb
 +persist.service.adb.enable=1
 +
 +# persist logcat to /data/misc/logd for post-mortem debugging
 +persist.logd.logpersistd=logcatd
 +persist.logd.logpersistd.size=20
-+ro.brom.credits=qoij was here
++ro.brom.credits=BROM ext4 by Halk56855
