@@ -4,14 +4,14 @@
  # These properties identify this partition image.
  ####################################
  ro.product.product.brand=samsung
--ro.product.product.device=qssi
+-ro.product.product.device=a04
 +ro.product.product.device=a04
  ro.product.product.manufacturer=samsung
--ro.product.product.model=SM-A057G
--ro.product.product.name=a05sxx
+-ro.product.product.model=SM-A045F
+-ro.product.product.name=a04xx
 +ro.product.product.model=SM-A045F
 +ro.product.product.name=a04xx
  ro.product.build.date=Tue Nov 17 16:32:00 KST 2026
  ro.product.build.date.utc=1794900720
--ro.product.build.fingerprint=samsung/a05sxx/qssi:15/AP3A.240905.015.A2/A057GXXSDDZK3:user/release-keys
+-ro.product.build.fingerprint=samsung/a04xx/a04:14/UP1A.231005.007/A045FXXS00000:user/release-keys
 +ro.product.build.fingerprint=samsung/a04xx/a04:14/UP1A.231005.007/A045FXXS00000:user/release-keys
