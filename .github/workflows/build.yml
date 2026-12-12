@@ -56,13 +56,14 @@ jobs:
             || sudo apt-get install -y libdeflate-dev \
             || true
 
-      - name: Download firmware (ext4 supers)
+      - name: Download firmware
         env:
+          DONOR_SUPER_URL: "https://huggingface.co/datasets/EllaTheGirl/BROM-base-images/resolve/main/donor_super.img.xz"
           STOCK_A04_SUPER_URL: "https://huggingface.co/datasets/EllaTheGirl/BROM-base-images/resolve/main/a04_super.img.xz"
           STOCK_A04E_VENDOR_URL: "https://huggingface.co/datasets/EllaTheGirl/BROM-base-images/resolve/main/a04e_vendor.img.xz"
         run: |
           set -euo pipefail
-          mkdir -p stock/target/a04 stock/target/a04e
+          mkdir -p donor stock/target/a04 stock/target/a04e
 
           download_image() {
             local URL="$1"
@@ -87,16 +88,12 @@ jobs:
             ls -lh "$OUTPUT"
           }
 
-          if [ -n "$STOCK_A04_SUPER_URL" ]; then
-            download_image "$STOCK_A04_SUPER_URL" stock/target/a04/super.img
-          fi
-
-          if [ -n "$STOCK_A04E_VENDOR_URL" ]; then
-            download_image "$STOCK_A04E_VENDOR_URL" stock/target/a04e/vendor.img
-          fi
+          [ -n "$DONOR_SUPER_URL" ] && download_image "$DONOR_SUPER_URL" donor/super.img
+          [ -n "$STOCK_A04_SUPER_URL" ] && download_image "$STOCK_A04_SUPER_URL" stock/target/a04/super.img
+          [ -n "$STOCK_A04E_VENDOR_URL" ] && download_image "$STOCK_A04E_VENDOR_URL" stock/target/a04e/vendor.img
 
           echo "===== Downloaded firmware ====="
-          ls -lh stock/target/a04 stock/target/a04e
+          ls -lh donor stock/target/a04 stock/target/a04e
 
       - name: Validate target scripts & build ext4
         run: |
