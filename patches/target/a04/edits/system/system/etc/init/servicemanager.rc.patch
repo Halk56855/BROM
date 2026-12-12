@@ -1,11 +1,11 @@
---- /home/qoij/BROM/tmp/donor/system/system/system/etc/init/servicemanager.rc	2026-11-22 13:13:24.330147334 +0100
-+++ /home/qoij/BROM/patches/tree/system/system/etc/init/servicemanager.rc	2026-11-16 14:14:21.000000000 +0100
+--- a/system/system/etc/init/servicemanager.rc
++++ b/system/system/etc/init/servicemanager.rc
 @@ -2,7 +2,8 @@
      class core animation
      user system
      group system readproc
 -    critical
-+    # bring-up: log the failure instead of rebooting with an empty reason
++    # BROM ext4 bring-up: log failure instead of immediate reboot
 +    #critical
      file /dev/kmsg w
      onrestart setprop servicemanager.ready false
