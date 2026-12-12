@@ -3,14 +3,20 @@ name: Build BROM
 on:
   workflow_dispatch:
     inputs:
-      target:
-        description: "Target device codename"
+      device:
+        description: "Target device flag (a04 or a04e)"
         required: true
         default: "a04"
-      android_version:
-        description: "Target Android version"
-        required: true
-        default: "14"
+      make_zip:
+        description: "Create flashable zip (--zip)"
+        required: false
+        default: "false"
+        type: boolean
+      rebuild:
+        description: "Rebuild images from existing port tree (--rebuild)"
+        required: false
+        default: "false"
+        type: boolean
   push:
     branches:
       - main
@@ -52,14 +58,29 @@ jobs:
         run: |
           ls -la keys/portsettings.keystore 2>/dev/null || echo "WARNING: keys/portsettings.keystore not found"
 
-      - name: Run BROM build for a04 (Android 14)
+      - name: Run BROM build for a04
         env:
           TARGET_DEVICE: "a04"
           TARGET_MODEL: "SM-A045F"
           ANDROID_VERSION: "14"
         run: |
           set -euo pipefail
-          python3 build.py "${{ github.event.inputs.target || 'a04' }}"
+          DEV_INPUT="${{ github.event.inputs.device || 'a04' }}"
+          if [ "$DEV_INPUT" = "a04e" ]; then
+            DEV_FLAG="--device-a04e"
+          else
+            DEV_FLAG="--device-a04"
+          fi
+
+          EXTRA_ARGS=()
+          if [ "${{ github.event.inputs.rebuild }}" = "true" ]; then
+            EXTRA_ARGS+=(--rebuild)
+          fi
+          if [ "${{ github.event.inputs.make_zip }}" = "true" ]; then
+            EXTRA_ARGS+=(--zip)
+          fi
+
+          python3 build.py "$DEV_FLAG" "${EXTRA_ARGS[@]}"
 
       - name: Upload build artifacts on failure or success
         if: always()
