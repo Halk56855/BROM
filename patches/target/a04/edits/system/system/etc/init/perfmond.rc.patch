@@ -1,11 +1,11 @@
---- /home/qoij/BROM/tmp/donor/system/system/system/etc/init/perfmond.rc	2026-11-22 13:13:25.125117916 +0100
-+++ /home/qoij/BROM/patches/tree/system/system/etc/init/perfmond.rc	2026-11-16 14:14:04.000000000 +0100
+--- a/system/system/etc/init/perfmond.rc
++++ b/system/system/etc/init/perfmond.rc
 @@ -2,7 +2,8 @@
      class core
      user system
      group root readproc
 -    critical
-+    # bring-up: do NOT reboot the whole device when perfmond dies (needs A05s vendor perf HALs)
++    # BROM ext4 bring-up: prevent reboot loop if perfmond exits early
 +    #critical
      socket perfmond seqpacket 0660 system system
      socket perfmon_send seqpacket 0660 system system
