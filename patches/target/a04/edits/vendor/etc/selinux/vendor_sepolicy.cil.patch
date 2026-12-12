@@ -1,5 +1,5 @@
---- /home/qoij/BROM85/tmp/stock/vendor/vendor/etc/selinux/vendor_sepolicy.cil	2026-11-20 22:30:55.735682932 +0100
-+++ /home/qoij/BROM/patches/tree/vendor/etc/selinux/vendor_sepolicy.cil	2026-11-15 20:19:47.000000000 +0100
+--- a/vendor/etc/selinux/vendor_sepolicy.cil
++++ b/vendor/etc/selinux/vendor_sepolicy.cil
 @@ -50,7 +50,6 @@
  (genfscon debugfs /smd (u object_r sec_debugfs ((s0) (s0))))
  (genfscon debugfs /rcu (u object_r debugfs_rcu ((s0) (s0))))
