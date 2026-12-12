@@ -1,5 +1,5 @@
---- /home/qoij/BROM/tmp/donor/system_ext/system_ext/etc/selinux/system_ext_property_contexts	2026-11-22 13:15:08.284067493 +0100
-+++ /home/qoij/BROM/patches/tree/system_ext/etc/selinux/system_ext_property_contexts	2026-11-15 20:24:38.000000000 +0100
+--- a/system_ext/etc/selinux/system_ext_property_contexts
++++ b/system_ext/etc/selinux/system_ext_property_contexts
 @@ -917,7 +917,6 @@
  vendor.pts.                                u:object_r:bluetooth_prop:s0
  vendor.bt.pts.                             u:object_r:bluetooth_prop:s0
