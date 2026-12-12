@@ -10,7 +10,7 @@ on:
       make_zip:
         description: "Create flashable zip (--zip)"
         required: false
-        default: "false"
+        default: "true"
         type: boolean
       rebuild:
         description: "Rebuild images from existing port tree (--rebuild)"
@@ -94,12 +94,18 @@ jobs:
 
           python3 build.py "$DEV_FLAG" "${EXTRA_ARGS[@]}"
 
+      - name: Fix permissions before artifact upload
+        if: always()
+        run: |
+          sudo chmod -R a+rX out tmp 2>/dev/null || true
+          find tmp -name "*.rej" -exec cp --parents {} /tmp/rej_logs/ \; 2>/dev/null || true
+
       - name: Upload build artifacts on failure or success
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: brom-a04-logs-and-out
           path: |
-            tmp/target/a04/port/**/*.rej
             out/**
+            /tmp/rej_logs/**
           if-no-files-found: ignore
