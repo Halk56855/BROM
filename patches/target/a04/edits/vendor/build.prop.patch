@@ -1,9 +1,8 @@
---- /home/qoij/BROM85/tmp/stock/vendor/vendor/build.prop	2026-11-20 22:30:55.830681106 +0100
-+++ /home/qoij/BROM/patches/tree/vendor/build.prop	2026-11-19 19:07:24.000000000 +0100
+--- a/vendor/build.prop
++++ b/vendor/build.prop
 @@ -563,3 +563,6 @@
  persist.sys.usb.config=mtp
  # end of file
  
-+
-+# this vendor was created by @qoij69 if you kang ur a noob lol
-+ro.brom.credits=qoij was here
++# BROM ext4 vendor properties
++ro.brom.credits=BROM ext4 by Halk56855
