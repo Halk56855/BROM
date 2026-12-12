@@ -126,8 +126,6 @@ def configure(device: str) -> None:
 
 
 def check_inputs() -> None:
-    # stock: super.img for dynamic-partition targets, or vendor.img for a04e.
-    # boot + AVB come from the patched images in patches/ (committed to the repo).
     required = []
     required += [STOCK / "super.img"] if META["super"] else [STOCK / "vendor.img"]
     required += [PATCH / "vbmeta.img", PATCH / "vbmeta_system.img", PATCH / "boot.img"]
@@ -175,7 +173,6 @@ def unpack(force: bool) -> None:
             log(f"stock unpacked -> {stock}")
         return
 
-    # a04e: vendor from its own image, odm from the a04 stock tree
     stock.mkdir(parents=True, exist_ok=True)
     vendor_tree = stock / "vendor"
     if force and (vendor_tree.exists() or vendor_tree.is_symlink()):
@@ -183,7 +180,7 @@ def unpack(force: bool) -> None:
     if not vendor_tree.is_dir():
         vendor_img = STOCK / "vendor.img"
         magic = _magic(vendor_img)
-        if magic == b"\x10\x20\xf5\xf2":  # F2FS 0xF2F52010 little-endian
+        if magic == b"\x10\x20\xf5\xf2":
             extract_f2fs(vendor_img, vendor_tree)
         else:
             vendor_tree.mkdir(parents=True, exist_ok=True)
@@ -303,9 +300,6 @@ def apply_device(port: Path) -> None:
             }[key],
         )
     set_prop(sysbp, "ro.build.product", dev)
-    # PowerVR cannot sample RGB_565 EGLImages, so 16-bit task snapshots come
-    # back as a null Bitmap and Recents shows black cards. Samsung's
-    # PersistInfoProvider honours this property to capture 32-bit instead.
     set_prop(sysbp, "persist.disable.low.snapshot.memory", "true")
     for part in ("vendor", "odm"):
         set_prop(port / f"{part}/build.prop", "ro.product.board", dev)
@@ -324,12 +318,6 @@ def apply_device(port: Path) -> None:
 
 
 def fix_xml_prolog(port: Path) -> None:
-    """Make `<?xml` the first bytes of vendor XML configs.
-
-    A comment placed before the XML declaration is a parse error, and Android
-    silently drops the whole file - which is how the codec list once lost every
-    video decoder. Strip anything ahead of the declaration.
-    """
     root = port / "vendor" / "etc"
     if not root.is_dir():
         return
@@ -382,14 +370,11 @@ def tweaks(port: Path) -> None:
         )
         initrc.write_text(text.rstrip("\n") + "\n" + block)
 
-    # PIF: Play Integrity / Photos spoofing hook in framework.jar is a no-op
-    # unless this property is set to 1 (BROM Settings toggles it at runtime).
     bp0 = port / "system/system/build.prop"
     if bp0.is_file() and "persist.sys.brom.spoof" not in bp0.read_text(errors="replace"):
         bp0.write_text(bp0.read_text(errors="replace").rstrip("\n") + "\npersist.sys.brom.spoof=1\n")
         log("pif prop default set")
 
-    # One UI blur: SurfaceFlinger background blur + launcher app-launch blur
     bp = port / "system/system/build.prop"
     if bp.is_file():
         props = bp.read_text(errors="replace")
@@ -482,11 +467,37 @@ def stamp_build(port: Path) -> None:
     log(f"build stamp: {stamp}")
 
 
+def ensure_file_contexts(port: Path) -> None:
+    ctx_map = {
+        "product": port / "product/etc/selinux/product_file_contexts",
+        "system_ext": port / "system_ext/etc/selinux/system_ext_file_contexts",
+        "odm": port / "odm/etc/selinux/odm_file_contexts",
+    }
+    plat_ctx = port / "system/system/etc/selinux/plat_file_contexts"
+    for part, ctx_path in ctx_map.items():
+        if not (port / part).is_dir():
+            continue
+        if ctx_path.is_file():
+            continue
+        ctx_path.parent.mkdir(parents=True, exist_ok=True)
+        lines = [f"/{part}(/.*)?              u:object_r:{part}_file:s0"]
+        if plat_ctx.is_file():
+            for raw in plat_ctx.read_text(errors="replace").splitlines():
+                s = raw.strip()
+                if not s or s.startswith("#"):
+                    continue
+                if s.startswith(f"/{part}"):
+                    lines.append(raw)
+        ctx_path.write_text("\n".join(lines) + "\n")
+        log(f"generated fallback file_contexts -> {ctx_path}")
+
+
 def build_images(port: Path) -> Path:
     images = OUT / "images"
     if images.exists():
         shutil.rmtree(images)
     images.mkdir(parents=True)
+    ensure_file_contexts(port)
     run(["fakeroot", sys.executable, TOOLS / "build_images.py", port, images])
     for name in ("vendor", "system_ext", "odm"):
         if name == "vendor" and DEVICE != "a04":
@@ -586,7 +597,7 @@ def build_one(args) -> None:
             step_done()
         tweaks(PORT)
         stamp_build(PORT)
-        step("building EROFS images")
+        step("building ext4 images")
         build_images(PORT)
         step_done()
         step("writing checksums")
@@ -625,7 +636,7 @@ def build_one(args) -> None:
     step("verifying port tree")
     verify(port)
     step_done()
-    step("building EROFS images")
+    step("building ext4 images")
     build_images(port)
     step_done()
     step("writing checksums")
