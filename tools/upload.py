@@ -29,11 +29,14 @@ import urllib.parse
 import urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-OUT = ROOT / "out" / "target"
+OUT = ROOT / "out"
+DIST = ROOT / "dist"
 OTA = ROOT / "ota"
 KEY_FILE = pathlib.Path.home() / ".config" / "pixeldrain" / "key"
 R2_CONF = OTA / "r2.json"
 HOST = "pixeldrain.com"
+DEFAULT_OTA_REPO = os.environ.get("BROM_OTA_REPO", "Halk56855/brom-ota")
+DEFAULT_OTA_BRANCH = os.environ.get("BROM_OTA_BRANCH", "main")
 
 
 # ---------------------------------------------------------------- shared
@@ -80,10 +83,30 @@ def prompt(label: str) -> str:
 def resolve(args) -> dict:
     files = {}
     for dev in (args.device or ["a04", "a04e"]):
-        zips = sorted((OUT / dev).glob("BROM_v%s_%s.zip" % (args.version, dev)))
-        if not zips:
-            sys.exit("missing %s/BROM_v%s_%s.zip" % (OUT / dev, args.version, dev))
-        files[dev] = zips[-1]
+        candidates = [
+            OUT / "target" / dev / f"BROM_v{args.version}_{dev}.zip",
+            OUT / dev / f"BROM_v{args.version}_{dev}.zip",
+            OUT / f"BROM_v{args.version}_{dev}.zip",
+            DIST / f"BROM_v{args.version}_{dev}.zip",
+        ]
+        found = next((p for p in candidates if p.is_file()), None)
+        if not found:
+            for base_dir in (OUT / "target" / dev, OUT, DIST):
+                if base_dir.is_dir():
+                    matches = sorted(base_dir.rglob(f"BROM_v{args.version}*{dev}*.zip"))
+                    if matches:
+                        found = matches[-1]
+                        break
+        if not found:
+            for base_dir in (OUT / "target" / dev, OUT, DIST):
+                if base_dir.is_dir():
+                    matches = sorted(base_dir.rglob("BROM_v*.zip"))
+                    if matches:
+                        found = matches[-1]
+                        break
+        if not found:
+            sys.exit(f"missing built zip for device '{dev}' (version {args.version})")
+        files[dev] = found
     return files
 
 
@@ -92,7 +115,7 @@ def resolve(args) -> dict:
 def pd_key() -> str:
     key = os.environ.get("PIXELDRAIN_KEY", "").strip()
     if not key and KEY_FILE.is_file():
-        key = KEY_FILE.read_text().strip()
+        key = KEY_FILE.read_text(encoding="utf-8").strip()
     return key or prompt("Pixeldrain API key")
 
 
@@ -189,7 +212,7 @@ def pd_verify(fid: str, path: pathlib.Path) -> None:
 def r2_conf() -> dict:
     if not R2_CONF.is_file():
         sys.exit("missing %s - see docs/R2.md" % R2_CONF)
-    conf = json.loads(R2_CONF.read_text())
+    conf = json.loads(R2_CONF.read_text(encoding="utf-8"))
     for key in ("endpoint", "bucket", "public"):
         if not conf.get(key):
             sys.exit("%s needs %r (see docs/R2.md)" % (R2_CONF, key))
@@ -237,7 +260,6 @@ def r2_upload(conf: dict, ak: str, sk: str, path: pathlib.Path) -> None:
     took = time.time() - started
     if out.returncode != 0:
         sys.exit("  upload failed: %s" % ((out.stdout or out.stderr).strip()[:300]))
-    parts = (out.stdout or "").strip().split()
     print("  done in %.1f s (%.1f MB/s)" % (took, size / 1e6 / max(took, 0.1)))
 
 
@@ -272,6 +294,8 @@ def main() -> None:
     ap.add_argument("--device", action="append", choices=["a04", "a04e"])
     ap.add_argument("--r2", action="store_true", help="upload to Cloudflare R2")
     ap.add_argument("--force", action="store_true", help="ignore already-uploaded files")
+    ap.add_argument("--repo", default=DEFAULT_OTA_REPO, help="OTA repository, e.g. Halk56855/brom-ota")
+    ap.add_argument("--branch", default=DEFAULT_OTA_BRANCH, help="OTA branch, default main")
     args = ap.parse_args()
 
     files = resolve(args)
@@ -284,7 +308,7 @@ def main() -> None:
     links = {}
     if (OTA / "links.json").is_file():
         try:
-            links = json.loads((OTA / "links.json").read_text())
+            links = json.loads((OTA / "links.json").read_text(encoding="utf-8"))
         except json.JSONDecodeError:
             links = {}
 
@@ -306,7 +330,7 @@ def main() -> None:
             links[dev] = "https://pixeldrain.com/u/%s" % fid
 
     OTA.mkdir(parents=True, exist_ok=True)
-    (OTA / "links.json").write_text(json.dumps(links, indent=2) + "\n")
+    (OTA / "links.json").write_text(json.dumps(links, indent=2) + "\n", encoding="utf-8")
 
     print()
     print("Links")
@@ -316,10 +340,18 @@ def main() -> None:
 
     if args.publish:
         print()
-        subprocess.run([sys.executable, str(ROOT / "tools" / "publish.py"),
-                        "--version", args.version], check=True)
+        subprocess.run(
+            [
+                sys.executable,
+                str(ROOT / "tools" / "publish.py"),
+                "--version", args.version,
+                "--repo", args.repo,
+                "--branch", args.branch,
+            ],
+            check=True,
+        )
         print()
-        print("Next: commit ota/latest.json + ota/notes to qoij69/brom-ota")
+        print(f"Next: commit ota/latest.json + ota/notes to {args.repo}")
 
 
 if __name__ == "__main__":
