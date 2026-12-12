@@ -2,8 +2,8 @@
 """BROM (BudgetROM) multi-device build system.
 
 Targets:
-  a04   Galaxy A04  (SM-A045F) - A05s system + A04 stock super
-  a04e  Galaxy A04e (SM-A042F) - A05s system + A04e boot/vendor
+  a04   Galaxy A04  (SM-A045F) - built from a04 stock super + device patches
+  a04e  Galaxy A04e (SM-A042F) - built from a04e stock + device patches
 
 Layout:
   stock/target/<device>/   stock images (super/boot or boot/vendor)
@@ -12,14 +12,14 @@ Layout:
   out/target/<device>/     images, boot, vbmeta, BROM_v<version>_<device>.zip
 
 Usage:
-  ./run.sh --device-a04 --zip
-  ./run.sh --device-a04e --zip
-  ./run.sh --device-a04 --rebuild --zip
+  ./build.py --device-a04 --zip
+  ./build.py --device-a04e --zip
+  ./build.py --device-a04 --rebuild --zip
 """
 from pathlib import Path
 import argparse
 import hashlib
-import os
+import json as _json
 import re
 import shutil
 import subprocess
@@ -27,7 +27,6 @@ import sys
 import time
 
 ROOT = Path(__file__).resolve().parent
-DONOR = ROOT / "donor"
 STOCK_ROOT = ROOT / "stock" / "target"
 PATCH_ROOT = ROOT / "patches" / "target"
 TMP_ROOT = ROOT / "tmp" / "target"
@@ -54,8 +53,7 @@ DEVICES = {
 IMGKIT = ROOT / "bin" / "imgkit"
 
 # Build identity lives in config.json so it can be changed without touching
-# build.py.  Fall back to these defaults when the file or a key is missing.
-import json as _json
+# build.py. Fall back to these defaults when the file or a key is missing.
 _CONFIG_PATH = ROOT / "config.json"
 _DEFAULTS = {"version": "1.6", "version_name": "BROM 1.6", "maintainer": "qoij"}
 if _CONFIG_PATH.is_file():
@@ -63,11 +61,11 @@ if _CONFIG_PATH.is_file():
         _DEFAULTS.update(_json.loads(_CONFIG_PATH.read_text()))
     except _json.JSONDecodeError as exc:
         raise SystemExit(f"config.json is not valid JSON: {exc}")
+
 VERSION = str(_DEFAULTS["version"])
 VERSION_NAME = _DEFAULTS["version_name"] or f"BROM {VERSION}"
 MAINTAINER = _DEFAULTS["maintainer"]
 PARTS = ("system", "system_ext", "product", "vendor", "odm")
-DONOR_PARTS = ("system", "system_ext", "product")
 
 DEVICE = "a04"
 META = DEVICES[DEVICE]
@@ -128,11 +126,9 @@ def configure(device: str) -> None:
 
 
 def check_inputs() -> None:
-    # Each source is a single image; the build extracts the rest itself.
-    required = [DONOR / "super.img"]
-    # stock: super.img for dynamic-partition targets, or vendor.img for the
-    # a04e (its stock ships a standalone F2FS vendor).  boot + AVB come from
-    # the patched images in patches/ (committed to the repo), not from stock.
+    # stock: super.img for dynamic-partition targets, or vendor.img for a04e.
+    # boot + AVB come from the patched images in patches/ (committed to the repo).
+    required = []
     required += [STOCK / "super.img"] if META["super"] else [STOCK / "vendor.img"]
     required += [PATCH / "vbmeta.img", PATCH / "vbmeta_system.img", PATCH / "boot.img"]
     missing = [str(p) for p in required if not p.is_file()]
@@ -140,7 +136,7 @@ def check_inputs() -> None:
         die("missing input files:\n  " + "\n  ".join(missing))
     if not IMGKIT.is_file():
         die(f"imgkit not found at {IMGKIT}")
-    log(f"inputs ok: {STOCK} + donor/super.img")
+    log(f"inputs ok: {STOCK}")
 
 
 def _magic(img: Path) -> bytes:
@@ -163,28 +159,6 @@ def extract_f2fs(img: Path, dest: Path) -> None:
 
 
 def unpack(force: bool) -> None:
-    # donor system tree is shared between devices; a04e can reuse a04's
-    if not (TMP / "donor").is_dir() or force:
-        if DEVICE != "a04" and not force and (TMP_ROOT / "a04" / "donor").is_dir():
-            (TMP / "donor").symlink_to(TMP_ROOT / "a04" / "donor")
-            log(f"donor tree linked from a04 -> {TMP / 'donor'}")
-        else:
-            dest = TMP / "donor"
-            if dest.exists() or dest.is_symlink():
-                if dest.is_symlink():
-                    dest.unlink()
-                else:
-                    shutil.rmtree(dest)
-            dest.mkdir(parents=True)
-            run([IMGKIT, "unpack", "-i", DONOR / "super.img", "-o", dest, "-c", "-l", "0"])
-            for part in PARTS:
-                img_file = dest / f"{part}.img"
-                if not img_file.is_file():
-                    continue
-                run([IMGKIT, "unpack", "-i", img_file, "-o", dest / part, "-c", "-l", "0"])
-                img_file.unlink()
-            log(f"donor unpacked -> {dest}")
-
     stock = TMP / "stock"
     if META["super"]:
         if force or not (stock / "system").is_dir():
@@ -229,15 +203,8 @@ def compose() -> Path:
     if port.exists():
         shutil.rmtree(port)
     port.mkdir(parents=True)
-    for part in DONOR_PARTS:
-        src = TMP / "donor" / part
-        if (src / part).is_dir():
-            src = src / part
-        if not src.is_dir():
-            die(f"donor tree has no {part}/")
-        shutil.copytree(src, port / part, symlinks=True)
     stock = TMP / "stock"
-    for part in ("vendor", "odm"):
+    for part in PARTS:
         src = stock / part
         if (src / part).is_dir():
             src = src / part
@@ -278,9 +245,13 @@ def set_prop(bp: Path, key: str, value: str) -> None:
 
 
 def strip_credits(port: Path) -> None:
-    for rel in ("system/system/build.prop", "product/etc/build.prop",
-                "system_ext/etc/build.prop", "odm/etc/build.prop",
-                "vendor/build.prop"):
+    for rel in (
+        "system/system/build.prop",
+        "product/etc/build.prop",
+        "system_ext/etc/build.prop",
+        "odm/etc/build.prop",
+        "vendor/build.prop",
+    ):
         bp = port / rel
         if not bp.is_file():
             continue
@@ -313,11 +284,24 @@ def apply_device(port: Path) -> None:
         set_prop(bp, f"ro.product.{part}.model", model)
         set_prop(bp, f"ro.product.{part}.name", name)
     sysbp = port / "system/system/build.prop"
-    for key in ("ro.product.brand", "ro.product.device", "ro.product.manufacturer",
-                "ro.product.model", "ro.product.name"):
-        set_prop(sysbp, key, {"ro.product.brand": "samsung", "ro.product.device": dev,
-                              "ro.product.manufacturer": "samsung", "ro.product.model": model,
-                              "ro.product.name": name}[key])
+    for key in (
+        "ro.product.brand",
+        "ro.product.device",
+        "ro.product.manufacturer",
+        "ro.product.model",
+        "ro.product.name",
+    ):
+        set_prop(
+            sysbp,
+            key,
+            {
+                "ro.product.brand": "samsung",
+                "ro.product.device": dev,
+                "ro.product.manufacturer": "samsung",
+                "ro.product.model": model,
+                "ro.product.name": name,
+            }[key],
+        )
     set_prop(sysbp, "ro.build.product", dev)
     # PowerVR cannot sample RGB_565 EGLImages, so 16-bit task snapshots come
     # back as a null Bitmap and Recents shows black cards. Samsung's
@@ -331,7 +315,9 @@ def apply_device(port: Path) -> None:
         text = ff.read_text(errors="replace")
         text = re.sub(
             r"(<SEC_FLOATING_FEATURE_SETTINGS_CONFIG_BRAND_NAME>).*?(</SEC_FLOATING_FEATURE_SETTINGS_CONFIG_BRAND_NAME>)",
-            rf"\g<1>{META['brand']}\g<2>", text)
+            rf"\g<1>{META['brand']}\g<2>",
+            text,
+        )
         ff.write_text(text)
     strip_credits(port)
     log(f"device props: {META['brand']} / {model} / {dev}")
@@ -392,15 +378,15 @@ def tweaks(port: Path) -> None:
             "    oneshot\n"
             "    disabled\n\n"
             "on property:sys.boot_completed=1\n"
-            "    start brom_debloat\n")
+            "    start brom_debloat\n"
+        )
         initrc.write_text(text.rstrip("\n") + "\n" + block)
 
     # PIF: Play Integrity / Photos spoofing hook in framework.jar is a no-op
     # unless this property is set to 1 (BROM Settings toggles it at runtime).
     bp0 = port / "system/system/build.prop"
     if bp0.is_file() and "persist.sys.brom.spoof" not in bp0.read_text(errors="replace"):
-        bp0.write_text(bp0.read_text(errors="replace").rstrip("\n")
-                       + "\npersist.sys.brom.spoof=1\n")
+        bp0.write_text(bp0.read_text(errors="replace").rstrip("\n") + "\npersist.sys.brom.spoof=1\n")
         log("pif prop default set")
 
     # One UI blur: SurfaceFlinger background blur + launcher app-launch blur
@@ -413,8 +399,7 @@ def tweaks(port: Path) -> None:
         }
         missing = {k: v for k, v in wanted.items() if f"\n{k}=" not in "\n" + props}
         if missing:
-            props = props.rstrip("\n") + "\n" + "".join(
-                f"{k}={v}\n" for k, v in missing.items())
+            props = props.rstrip("\n") + "\n" + "".join(f"{k}={v}\n" for k, v in missing.items())
             bp.write_text(props)
             log("blur props: " + ", ".join(missing))
 
@@ -430,7 +415,8 @@ def tweaks(port: Path) -> None:
             "    oneshot\n"
             "    disabled\n\n"
             "on property:sys.boot_completed=1\n"
-            "    start brom_cleanup\n")
+            "    start brom_cleanup\n"
+        )
         initrc.write_text(text.rstrip("\n") + "\n" + block)
     log("tweaks applied")
 
@@ -464,6 +450,7 @@ def verify(port: Path) -> None:
 
 def stamp_build(port: Path) -> None:
     from datetime import datetime
+
     now = datetime.now().astimezone()
     stamp = now.strftime("%Y-%m-%d %H:%M:%S %Z")
     bp = port / "system/system/build.prop"
@@ -559,8 +546,10 @@ def package_zip() -> None:
         "@BRAND@": META["brand"],
     }
     for p in stage.rglob("*"):
-        if p.is_file() and (p.suffix in (".txt", ".sh", ".xml")
-                            or p.name in ("update-binary", "updater-script")):
+        if p.is_file() and (
+            p.suffix in (".txt", ".sh", ".xml")
+            or p.name in ("update-binary", "updater-script")
+        ):
             try:
                 text = p.read_text()
                 for k, v in repl.items():
@@ -592,39 +581,69 @@ def build_one(args) -> None:
         log("rebuild mode: images from existing port tree")
         _STEP["total"] = 4 if args.resign else 3
         if args.resign:
-            step("re-signing all APKs"); run([sys.executable, TOOLS / "resign.py", str(PORT)]); step_done()
+            step("re-signing all APKs")
+            run([sys.executable, TOOLS / "resign.py", str(PORT)])
+            step_done()
         tweaks(PORT)
         stamp_build(PORT)
-        step("building EROFS images"); build_images(PORT); step_done()
-        step("writing checksums"); write_sums(); step_done()
+        step("building EROFS images")
+        build_images(PORT)
+        step_done()
+        step("writing checksums")
+        write_sums()
+        step_done()
         if args.zip:
-            step("packaging flashable zip"); package_zip(); step_done()
+            step("packaging flashable zip")
+            package_zip()
+            step_done()
         log(f"done in {time.time() - started:.0f}s")
         return
 
-    step("checking inputs"); check_inputs(); step_done()
+    step("checking inputs")
+    check_inputs()
+    step_done()
     if not args.skip_unpack:
-        step("unpacking stock/donor"); unpack(args.force_unpack); step_done()
+        step("unpacking stock")
+        unpack(args.force_unpack)
+        step_done()
     else:
         log("skipping unpack")
-    step("composing port tree"); port = compose(); step_done()
-    step("applying patches"); apply_overlay(port); step_done()
+    step("composing port tree")
+    port = compose()
+    step_done()
+    step("applying patches")
+    apply_overlay(port)
+    step_done()
     if args.resign:
-        step("re-signing all APKs"); run([sys.executable, TOOLS / "resign.py", str(port)]); step_done()
-    step("tweaks (device props, debloat hook)"); tweaks(port); step_done()
+        step("re-signing all APKs")
+        run([sys.executable, TOOLS / "resign.py", str(port)])
+        step_done()
+    step("tweaks (device props, debloat hook)")
+    tweaks(port)
+    step_done()
     stamp_build(port)
-    step("verifying port tree"); verify(port); step_done()
-    step("building EROFS images"); build_images(port); step_done()
-    step("writing checksums"); write_sums(); step_done()
+    step("verifying port tree")
+    verify(port)
+    step_done()
+    step("building EROFS images")
+    build_images(port)
+    step_done()
+    step("writing checksums")
+    write_sums()
+    step_done()
     if args.zip:
-        step("packaging flashable zip"); package_zip(); step_done()
+        step("packaging flashable zip")
+        package_zip()
+        step_done()
     log(f"done in {time.time() - started:.0f}s")
     log(f"output: {OUT}")
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__,
-                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     ap.add_argument("--device-a04", action="store_true", help="build for Galaxy A04")
     ap.add_argument("--device-a04e", action="store_true", help="build for Galaxy A04e")
     ap.add_argument("--all-devices", action="store_true", help="build both targets")
@@ -640,14 +659,4 @@ def main() -> None:
     if args.all_devices or (args.device_a04 and args.device_a04e):
         devices = ["a04", "a04e"]
     elif args.device_a04e:
-        devices = ["a04e"]
-    else:
-        devices = ["a04"]
-
-    for dev in devices:
-        configure(dev)
-        build_one(args)
-
-
-if __name__ == "__main__":
-    main()
+        devices = ["a04e
