@@ -1,12 +1,11 @@
---- /home/qoij/BROM/tmp/donor/system/system/system/etc/init/lmkd.rc	2026-11-22 13:13:30.648912627 +0100
-+++ /home/qoij/BROM/patches/tree/system/system/etc/init/lmkd.rc	2026-11-16 14:14:21.000000000 +0100
+--- a/system/system/etc/init/lmkd.rc
++++ b/system/system/etc/init/lmkd.rc
 @@ -3,7 +3,8 @@
      user lmkd
      group lmkd system readproc
      capabilities DAC_OVERRIDE KILL IPC_LOCK SYS_NICE SYS_RESOURCE
 -    critical
-+    # bring-up: log the failure instead of rebooting with an empty reason
++    # BROM ext4 bring-up: avoid immediate reboot loop if lmkd exits early
 +    #critical
      socket lmkd seqpacket+passcred 0660 system system
      task_profiles ServiceCapacityLow
- 
