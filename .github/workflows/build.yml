@@ -17,6 +17,11 @@ on:
         required: false
         default: "false"
         type: boolean
+      upload_gofile:
+        description: "Upload built zip to Gofile.io"
+        required: false
+        default: "true"
+        type: boolean
   push:
     branches:
       - main
@@ -42,7 +47,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y apksigner default-jre-headless unzip curl xz-utils
+          sudo apt-get install -y apksigner default-jre-headless unzip curl xz-utils jq
           if ! command -v zipalign >/dev/null 2>&1; then
             sudo apt-get install -y zipalign || true
           fi
@@ -54,7 +59,7 @@ jobs:
             echo "/tmp/android-sdk/build-tools/34.0.0" >> "$GITHUB_PATH"
             export PATH="/tmp/android-sdk/build-tools/34.0.0:$PATH"
           fi
-          command -v zipalign apksigner unxz
+          command -v zipalign apksigner unxz jq
           apksigner --version
 
       - name: Download and extract Samsung Galaxy A04 stock super.img
@@ -94,11 +99,51 @@ jobs:
 
           python3 build.py "$DEV_FLAG" "${EXTRA_ARGS[@]}"
 
+      - name: Upload flashable zip to Gofile.io
+        if: success() && (github.event_name == 'push' || github.event.inputs.upload_gofile == 'true')
+        env:
+          GOFILE_TOKEN: ${{ secrets.GOFILE_TOKEN }}
+        run: |
+          set -euo pipefail
+          DEV_INPUT="${{ github.event.inputs.device || 'a04' }}"
+          ZIP_FILE="$(find "out/target/$DEV_INPUT" -maxdepth 1 -name "BROM_*.zip" | head -n 1 || true)"
+          if [ -z "$ZIP_FILE" ] || [ ! -f "$ZIP_FILE" ]; then
+            echo "No BROM_*.zip found under out/target/$DEV_INPUT (make_zip may be false)"
+            exit 0
+          fi
+
+          echo "Uploading $ZIP_FILE to Gofile.io..."
+          if [ -n "${GOFILE_TOKEN:-}" ]; then
+            RESP=$(curl -fsSL --retry 3 --retry-delay 3 -X POST "https://upload.gofile.io/uploadfile" \
+              -H "Authorization: Bearer ${GOFILE_TOKEN}" \
+              -F "file=@${ZIP_FILE}")
+          else
+            RESP=$(curl -fsSL --retry 3 --retry-delay 3 -X POST "https://upload.gofile.io/uploadfile" \
+              -F "file=@${ZIP_FILE}")
+          fi
+
+          STATUS=$(echo "$RESP" | jq -r '.status // empty')
+          if [ "$STATUS" != "ok" ]; then
+            echo "Gofile upload failed: $RESP"
+            exit 1
+          fi
+
+          PAGE_URL=$(echo "$RESP" | jq -r '.data.downloadPage // .data.pageUrl // empty')
+          FILE_NAME=$(echo "$RESP" | jq -r '.data.name // empty')
+          echo "Gofile uploaded: ${FILE_NAME:-$ZIP_FILE}"
+          echo "Download URL: ${PAGE_URL:-$RESP}"
+          {
+            echo "### Gofile Upload"
+            echo "- File: \`${FILE_NAME:-$ZIP_FILE}\`"
+            echo "- Link: ${PAGE_URL:-$RESP}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Fix permissions before artifact upload
         if: always()
         run: |
           sudo chmod -R a+rX out tmp 2>/dev/null || true
-          find tmp -name "*.rej" -exec cp --parents {} /tmp/rej_logs/ \; 2>/dev/null || true
+          mkdir -p rej_logs
+          find tmp -name "*.rej" -exec cp --parents {} rej_logs/ \; 2>/dev/null || true
 
       - name: Upload build artifacts on failure or success
         if: always()
@@ -107,5 +152,5 @@ jobs:
           name: brom-a04-logs-and-out
           path: |
             out/**
-            /tmp/rej_logs/**
+            rej_logs/**
           if-no-files-found: ignore
