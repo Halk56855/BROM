@@ -56,19 +56,6 @@ jobs:
             || sudo apt-get install -y libdeflate-dev \
             || true
 
-      - name: Install apksigner + zipalign (Android build-tools)
-        run: |
-          set -euo pipefail
-          BT=34.0.0
-          mkdir -p "$HOME/android-sdk/cmdline-tools"
-          curl -sSLo /tmp/clt.zip \
-            https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
-          unzip -q /tmp/clt.zip -d "$HOME/android-sdk/cmdline-tools"
-          mv "$HOME/android-sdk/cmdline-tools/cmdline-tools" "$HOME/android-sdk/cmdline-tools/latest"
-          yes | "$HOME/android-sdk/cmdline-tools/latest/bin/sdkmanager" \
-            --sdk_root="$HOME/android-sdk" "build-tools;$BT" >/dev/null
-          echo "$HOME/android-sdk/build-tools/$BT" >> "$GITHUB_PATH"
-
       - name: Download firmware (ext4 supers)
         env:
           STOCK_A04_SUPER_URL: "https://huggingface.co/datasets/EllaTheGirl/BROM-base-images/resolve/main/a04_super.img.xz"
