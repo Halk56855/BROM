@@ -43,15 +43,14 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y fakeroot zstd zip unzip curl lz4 jq e2fsprogs
+          sudo apt-get install -y fakeroot zstd xz-utils zip unzip curl lz4 jq e2fsprogs file
 
           sudo apt-get install -y openjdk-17-jdk-headless \
             || sudo apt-get install -y openjdk-21-jdk-headless \
             || sudo apt-get install -y default-jdk-headless
 
           sudo apt-get install -y android-sdk-libsparse-utils \
-            || sudo apt-get install -y android-tools \
-            || true
+            || sudo apt-get install -y android-tools
 
           sudo apt-get install -y libdeflate0 \
             || sudo apt-get install -y libdeflate-dev \
@@ -59,7 +58,7 @@ jobs:
 
       - name: Install apksigner + zipalign (Android build-tools)
         run: |
-          set -e
+          set -euo pipefail
           BT=34.0.0
           mkdir -p "$HOME/android-sdk/cmdline-tools"
           curl -sSLo /tmp/clt.zip \
@@ -70,19 +69,18 @@ jobs:
             --sdk_root="$HOME/android-sdk" "build-tools;$BT" >/dev/null
           echo "$HOME/android-sdk/build-tools/$BT" >> "$GITHUB_PATH"
 
-      - name: Download firmware (supers)
+      - name: Download firmware (ext4 supers)
         env:
-          DONOR_SUPER_URL: "https://huggingface.co/datasets/EllaTheGirl/BROM-base-images/resolve/main/donor_super.img.xz"
           STOCK_A04_SUPER_URL: "https://huggingface.co/datasets/EllaTheGirl/BROM-base-images/resolve/main/a04_super.img.xz"
           STOCK_A04E_VENDOR_URL: "https://huggingface.co/datasets/EllaTheGirl/BROM-base-images/resolve/main/a04e_vendor.img.xz"
         run: |
           set -euo pipefail
-          mkdir -p donor stock/target/a04 stock/target/a04e
+          mkdir -p stock/target/a04 stock/target/a04e
 
           download_image() {
-            URL="$1"
-            OUTPUT="$2"
-            TEMP="${OUTPUT}.download"
+            local URL="$1"
+            local OUTPUT="$2"
+            local TEMP="${OUTPUT}.download"
 
             echo "Downloading $(basename "$OUTPUT")..."
             curl -fL --retry 5 --retry-all-errors \
@@ -102,10 +100,6 @@ jobs:
             ls -lh "$OUTPUT"
           }
 
-          if [ -n "$DONOR_SUPER_URL" ]; then
-            download_image "$DONOR_SUPER_URL" donor/super.img
-          fi
-
           if [ -n "$STOCK_A04_SUPER_URL" ]; then
             download_image "$STOCK_A04_SUPER_URL" stock/target/a04/super.img
           fi
@@ -115,10 +109,25 @@ jobs:
           fi
 
           echo "===== Downloaded firmware ====="
-          ls -lh donor stock/target/a04 stock/target/a04e
+          ls -lh stock/target/a04 stock/target/a04e
 
-      - name: Build
+      - name: Validate target scripts & build ext4
         run: |
+          set -euo pipefail
+          for dev in a04 a04e; do
+            BIN_DIR="patches/target/${dev}/files/system/system/bin"
+            if [ -d "$BIN_DIR" ]; then
+              find "$BIN_DIR" -type f -name "*.sh" | while IFS= read -r script; do
+                if grep -q $'\r' "$script"; then
+                  echo "ERROR: CRLF line ending found in $script"
+                  exit 1
+                fi
+                sh -n "$script"
+                chmod 0755 "$script"
+              done
+            fi
+          done
+
           chmod +x ./run.sh
           case "${{ inputs.device }}" in
             all)  ./run.sh --all-devices --zip ;;
@@ -143,9 +152,11 @@ jobs:
           fi
 
           mkdir -p out/super_build /tmp/raw_parts
-          ZIP_FILE=$(find out -name 'BROM_v*.zip' | head -n 1 || true)
+          ZIP_FILE=$(find out -maxdepth 2 -name 'BROM_v*.zip' | head -n 1 || true)
+          PARTITIONS="odm vendor product system_ext system_dlkm system"
+
           if [ -n "$ZIP_FILE" ]; then
-            for p in odm vendor product system_ext system; do
+            for p in $PARTITIONS; do
               unzip -o "$ZIP_FILE" "${p}.img" -d out/super_build/ >/dev/null 2>&1 || true
             done
           fi
@@ -157,12 +168,12 @@ jobs:
 
             TB=0
             PA=""
-            for p in odm vendor product system_ext system; do
+            for p in $PARTITIONS; do
               S="$target_dir/${p}.img"
               [ -f "$S" ] || continue
               R="/tmp/raw_parts/${p}.img"
               M=$(od -N 4 -tx1 "$S" | awk 'NR==1{print $2$3$4$5}')
-              if [ "$M" = "3aff26ed" ] && command -v simg2img >/dev/null 2>&1; then
+              if [ "$M" = "3aff26ed" ]; then
                 simg2img "$S" "$R"
               else
                 cp -f "$S" "$R"
@@ -202,8 +213,8 @@ jobs:
           rm -rf dist /tmp/super_pack
           mkdir -p dist /tmp/super_pack
 
-          ZIP_SRC=$(find out -name 'BROM_v*.zip' | head -n 1 || true)
-          SUPER_SRC=$(find out -name 'super.img' | head -n 1 || true)
+          ZIP_SRC=$(find out -maxdepth 2 -name 'BROM_v*.zip' | head -n 1 || true)
+          SUPER_SRC=$(find out -maxdepth 2 -name 'super.img' | head -n 1 || true)
 
           if [ -z "$ZIP_SRC" ] || [ ! -f "$ZIP_SRC" ]; then
             echo "BROM zip not found in out/"
@@ -215,15 +226,13 @@ jobs:
             exit 1
           fi
 
-          # ضغط super.img بأقصى ضغط xz كملف واحد بدون تقسيم ثم دمجه داخل الأرشيف
           xz -T0 -9e -c "$SUPER_SRC" > /tmp/super_pack/super.img.xz
 
           ZIP_NAME=$(basename "$ZIP_SRC")
           cp -f "$ZIP_SRC" "dist/$ZIP_NAME"
 
-          # إزالة الأقسام الفردية السابقة من داخل الأرشيف قبل إضافة super.img.xz
           zip -d "dist/$ZIP_NAME" \
-            odm.img vendor.img product.img system_ext.img system.img super.img >/dev/null 2>&1 || true
+            odm.img vendor.img product.img system_ext.img system_dlkm.img system.img super.img >/dev/null 2>&1 || true
 
           (
             cd /tmp/super_pack
@@ -232,7 +241,7 @@ jobs:
 
           rm -rf /tmp/super_pack
           ls -lh dist
-          unzip -l "dist/$ZIP_NAME" | grep -E 'super\.img|odm\.img|vendor\.img|product\.img|system_ext\.img|system\.img' || true
+          unzip -l "dist/$ZIP_NAME" | grep -E 'super\.img|odm\.img|vendor\.img|product\.img|system_ext\.img|system_dlkm\.img|system\.img' || true
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
@@ -288,6 +297,7 @@ jobs:
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: |
+          set -euo pipefail
           pip install --user huggingface_hub
           HF_TOKEN="$HF_TOKEN" python3 tools/upload_hf.py \
             --version "$(python3 -c 'import json;print(json.load(open("config.json"))["version"])')" \
