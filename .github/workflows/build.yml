@@ -18,7 +18,7 @@ on:
         default: "false"
         type: boolean
       upload_gofile:
-        description: "Upload built zip to Gofile.io"
+        description: "Upload built zip and md5sums to Gofile.io"
         required: false
         default: "true"
         type: boolean
@@ -47,7 +47,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y apksigner default-jre-headless unzip curl xz-utils jq
+          sudo apt-get install -y apksigner default-jre-headless unzip curl xz-utils jq zip e2fsprogs
           if ! command -v zipalign >/dev/null 2>&1; then
             sudo apt-get install -y zipalign || true
           fi
@@ -59,7 +59,7 @@ jobs:
             echo "/tmp/android-sdk/build-tools/34.0.0" >> "$GITHUB_PATH"
             export PATH="/tmp/android-sdk/build-tools/34.0.0:$PATH"
           fi
-          command -v zipalign apksigner unxz jq
+          command -v zipalign apksigner unxz jq zip mke2fs e2fsck
           apksigner --version
 
       - name: Download and extract Samsung Galaxy A04 stock super.img
@@ -93,50 +93,59 @@ jobs:
           if [ "${{ github.event.inputs.rebuild }}" = "true" ]; then
             EXTRA_ARGS+=(--rebuild)
           fi
-          if [ "${{ github.event.inputs.make_zip }}" = "true" ]; then
+
+          MAKE_ZIP="${{ github.event.inputs.make_zip }}"
+          if [ "${{ github.event_name }}" = "push" ] || [ "$MAKE_ZIP" = "true" ] || [ -z "$MAKE_ZIP" ]; then
             EXTRA_ARGS+=(--zip)
           fi
 
           python3 build.py "$DEV_FLAG" "${EXTRA_ARGS[@]}"
+          ls -lh "out/target/${DEV_INPUT}" "out/target/${DEV_INPUT}/images" 2>/dev/null || true
 
-      - name: Upload flashable zip to Gofile.io
+      - name: Upload flashable zip and md5sums to Gofile.io
         if: success() && (github.event_name == 'push' || github.event.inputs.upload_gofile == 'true')
         env:
           GOFILE_TOKEN: ${{ secrets.GOFILE_TOKEN }}
         run: |
           set -euo pipefail
           DEV_INPUT="${{ github.event.inputs.device || 'a04' }}"
-          ZIP_FILE="$(find "out/target/$DEV_INPUT" -maxdepth 1 -name "BROM_*.zip" | head -n 1 || true)"
+          OUT_DIR="out/target/$DEV_INPUT"
+          ZIP_FILE="$(find "$OUT_DIR" -maxdepth 1 -name "BROM_*.zip" | head -n 1 || true)"
           if [ -z "$ZIP_FILE" ] || [ ! -f "$ZIP_FILE" ]; then
-            echo "No BROM_*.zip found under out/target/$DEV_INPUT (make_zip may be false)"
-            exit 0
-          fi
-
-          echo "Uploading $ZIP_FILE to Gofile.io..."
-          if [ -n "${GOFILE_TOKEN:-}" ]; then
-            RESP=$(curl -fsSL --retry 3 --retry-delay 3 -X POST "https://upload.gofile.io/uploadfile" \
-              -H "Authorization: Bearer ${GOFILE_TOKEN}" \
-              -F "file=@${ZIP_FILE}")
-          else
-            RESP=$(curl -fsSL --retry 3 --retry-delay 3 -X POST "https://upload.gofile.io/uploadfile" \
-              -F "file=@${ZIP_FILE}")
-          fi
-
-          STATUS=$(echo "$RESP" | jq -r '.status // empty')
-          if [ "$STATUS" != "ok" ]; then
-            echo "Gofile upload failed: $RESP"
+            echo "ERROR: No BROM_*.zip found under $OUT_DIR"
+            ls -la "$OUT_DIR" || true
             exit 1
           fi
 
-          PAGE_URL=$(echo "$RESP" | jq -r '.data.downloadPage // .data.pageUrl // empty')
-          FILE_NAME=$(echo "$RESP" | jq -r '.data.name // empty')
-          echo "Gofile uploaded: ${FILE_NAME:-$ZIP_FILE}"
-          echo "Download URL: ${PAGE_URL:-$RESP}"
-          {
-            echo "### Gofile Upload"
-            echo "- File: \`${FILE_NAME:-$ZIP_FILE}\`"
-            echo "- Link: ${PAGE_URL:-$RESP}"
-          } >> "$GITHUB_STEP_SUMMARY"
+          upload_one() {
+            local file_path="$1"
+            local resp status page_url file_name
+            if [ -n "${GOFILE_TOKEN:-}" ]; then
+              resp=$(curl -fsSL --retry 3 --retry-delay 3 -X POST "https://upload.gofile.io/uploadfile" \
+                -H "Authorization: Bearer ${GOFILE_TOKEN}" \
+                -F "file=@${file_path}")
+            else
+              resp=$(curl -fsSL --retry 3 --retry-delay 3 -X POST "https://upload.gofile.io/uploadfile" \
+                -F "file=@${file_path}")
+            fi
+            status=$(echo "$resp" | jq -r '.status // empty')
+            if [ "$status" != "ok" ]; then
+              echo "Gofile upload failed for $file_path: $resp"
+              exit 1
+            fi
+            page_url=$(echo "$resp" | jq -r '.data.downloadPage // .data.pageUrl // empty')
+            file_name=$(echo "$resp" | jq -r '.data.name // empty')
+            echo "Uploaded: ${file_name:-$(basename "$file_path")} -> ${page_url:-$resp}"
+            {
+              echo "- **${file_name:-$(basename "$file_path")}**: ${page_url:-$resp}"
+            } >> "$GITHUB_STEP_SUMMARY"
+          }
+
+          echo "### Gofile Upload (${DEV_INPUT})" >> "$GITHUB_STEP_SUMMARY"
+          upload_one "$ZIP_FILE"
+          if [ -f "$OUT_DIR/md5sums.txt" ]; then
+            upload_one "$OUT_DIR/md5sums.txt"
+          fi
 
       - name: Fix permissions before artifact upload
         if: always()
