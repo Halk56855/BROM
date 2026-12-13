@@ -1,20 +1,21 @@
-name: Stock to ext4 (No ROM Modification)
+name: Pack A04 super.img from ext4
 
 on:
   workflow_dispatch:
     inputs:
-      upload_gofile:
-        description: "Upload generated ext4 archive and md5sums to Gofile.io"
+      sparse_image:
+        description: "Output sparse super.img (--sparse)"
         required: false
         default: "true"
         type: boolean
-  push:
-    branches:
-      - main
-      - master
+      upload_gofile:
+        description: "Upload packed super archive and md5sums to Gofile.io"
+        required: false
+        default: "true"
+        type: boolean
 
 jobs:
-  convert-ext4:
+  pack-super:
     runs-on: ubuntu-latest
 
     env:
@@ -34,7 +35,6 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y xz-utils e2fsprogs zip curl jq
-          command -v unxz mke2fs e2fsck zip curl jq
 
       - name: Download and decompress stock super.img
         run: |
@@ -45,31 +45,44 @@ jobs:
           mv /tmp/a04_super.img stock/target/a04/super.img
           ls -lh stock/target/a04/super.img
 
-      - name: Convert stock partitions to raw ext4 without modifying ROM
+      - name: Convert stock partitions to ext4
         run: |
           set -euo pipefail
           python3 tools/stock_to_ext4.py --clean --out out/stock_ext4
-          ls -lh out/stock_ext4 out/stock_ext4/images
+          ls -lh out/stock_ext4/images
 
-      - name: Package ext4 images archive
+      - name: Pack super.img with lpmake
         run: |
           set -euo pipefail
-          mkdir -p out/stock_ext4/package
-          cp -r out/stock_ext4/images out/stock_ext4/package/
-          cp out/stock_ext4/md5sums.txt out/stock_ext4/package/
-          (cd out/stock_ext4/package && zip -0 -X -r -q ../stock_a04_ext4.zip .)
-          rm -rf out/stock_ext4/package
-          md5sum out/stock_ext4/stock_a04_ext4.zip >> out/stock_ext4/md5sums.txt
-          ls -lh out/stock_ext4/stock_a04_ext4.zip out/stock_ext4/md5sums.txt
+          if [ ! -x "bin/lpmake" ] && ! command -v lpmake >/dev/null 2>&1; then
+            echo "ERROR: lpmake not found in bin/lpmake or PATH. Place lpmake binary in bin/lpmake."
+            exit 1
+          fi
 
-      - name: Upload ext4 archive and md5sums to Gofile.io
-        if: success() && (github.event_name == 'push' || github.event.inputs.upload_gofile == 'true')
+          EXTRA_ARGS=()
+          if [ "${{ github.event.inputs.sparse_image }}" = "true" ]; then
+            EXTRA_ARGS+=(--sparse)
+          fi
+
+          python3 tools/pack_super.py \
+            --images-dir out/stock_ext4/images \
+            --output out/stock_ext4/super.img \
+            --group-name main \
+            "${EXTRA_ARGS[@]}"
+
+          md5sum out/stock_ext4/super.img > out/stock_ext4/md5sums.txt
+          zip -0 -X -j -q out/stock_ext4/stock_a04_super.zip out/stock_ext4/super.img
+          md5sum out/stock_ext4/stock_a04_super.zip >> out/stock_ext4/md5sums.txt
+          ls -lh out/stock_ext4/super.img out/stock_ext4/stock_a04_super.zip out/stock_ext4/md5sums.txt
+
+      - name: Upload packed super archive and md5sums to Gofile.io
+        if: success() && github.event.inputs.upload_gofile == 'true'
         env:
           GOFILE_TOKEN: ${{ secrets.GOFILE_TOKEN }}
         run: |
           set -euo pipefail
           OUT_DIR="out/stock_ext4"
-          ZIP_FILE="$OUT_DIR/stock_a04_ext4.zip"
+          ZIP_FILE="$OUT_DIR/stock_a04_super.zip"
           if [ ! -f "$ZIP_FILE" ]; then
             echo "ERROR: $ZIP_FILE not found"
             exit 1
@@ -99,7 +112,7 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
           }
 
-          echo "### Gofile Upload (Stock ext4 a04)" >> "$GITHUB_STEP_SUMMARY"
+          echo "### Gofile Upload (A04 super.img)" >> "$GITHUB_STEP_SUMMARY"
           upload_one "$ZIP_FILE"
           if [ -f "$OUT_DIR/md5sums.txt" ]; then
             upload_one "$OUT_DIR/md5sums.txt"
@@ -114,6 +127,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: stock-a04-ext4-out
+          name: stock-a04-super-out
           path: out/stock_ext4/**
           if-no-files-found: ignore
