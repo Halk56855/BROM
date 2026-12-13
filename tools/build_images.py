@@ -110,7 +110,7 @@ def compute_ext4_size(source: Path) -> int:
                 total_bytes += max(aligned, BLOCK_SIZE)
 
     inode_overhead = (dir_count + file_count + 256) * 256
-    raw_target = int((total_bytes + inode_overhead) * 1.045) + (12 * 1024 * 1024)
+    raw_target = int((total_bytes + inode_overhead) * 1.06) + (16 * 1024 * 1024)
     min_size = 24 * 1024 * 1024
     size = max(raw_target, min_size)
     return ((size + BLOCK_SIZE - 1) // BLOCK_SIZE) * BLOCK_SIZE
