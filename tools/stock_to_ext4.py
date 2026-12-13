@@ -5,6 +5,7 @@ import argparse
 import hashlib
 import os
 import shutil
+import stat
 import subprocess
 import sys
 
@@ -49,6 +50,35 @@ def ensure_product_contexts(tree: Path) -> None:
                     lines.append(raw)
         ctx_path.write_text("\n".join(lines) + "\n")
         log(f"generated fallback {ctx_path}")
+
+
+def ensure_fs_configs(tree: Path) -> None:
+    cfg_dir = tree / "config"
+    cfg_dir.mkdir(parents=True, exist_ok=True)
+    for part in PARTS:
+        part_dir = tree / part
+        cfg_file = cfg_dir / f"{part}_fs_config"
+        if not part_dir.is_dir() or cfg_file.is_file():
+            continue
+
+        lines = [f"{part} 0 0 0755"]
+        for root, dirs, files in os.walk(part_dir, followlinks=False):
+            root_path = Path(root)
+            for name in sorted(dirs + files):
+                p = root_path / name
+                rel = p.relative_to(part_dir).as_posix()
+                entry_path = f"{part}/{rel}" if rel != "." else part
+                try:
+                    st = p.lstat()
+                except OSError:
+                    continue
+                uid = st.st_uid
+                gid = st.st_gid
+                mode = stat.S_IMODE(st.st_mode)
+                lines.append(f"{entry_path} {uid} {gid} {mode:04o}")
+
+        cfg_file.write_text("\n".join(lines) + "\n")
+        log(f"generated fallback {cfg_file}")
 
 
 def main() -> None:
@@ -107,6 +137,7 @@ def main() -> None:
             break
 
     ensure_product_contexts(staged)
+    ensure_fs_configs(staged)
 
     # 3. Build raw ext4 images under fakeroot with zero ROM edits
     if os.environ.get("FAKEROOTKEY"):
