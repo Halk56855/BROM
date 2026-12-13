@@ -1,15 +1,15 @@
-name: Stock to ext4 (Unmodified ROM)
+name: Stock ROM to ext4 (SM-A045F)
 
 on:
   workflow_dispatch:
     inputs:
       upload_gofile:
-        description: "Upload ext4 zip archive and md5sums.txt to Gofile.io"
+        description: "Upload stock ext4 archive and md5sums.txt to Gofile.io"
         required: false
         default: "true"
         type: boolean
       clean_work:
-        description: "Clean temporary/work directory before conversion (--clean)"
+        description: "Clean temporary directory before running (--clean)"
         required: false
         default: "true"
         type: boolean
@@ -19,7 +19,7 @@ on:
       - master
 
 jobs:
-  stock-to-ext4:
+  stock-ext4:
     runs-on: ubuntu-latest
 
     env:
@@ -34,7 +34,7 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install required system tools
+      - name: Install required tools
         run: |
           set -euo pipefail
           sudo apt-get update
@@ -50,7 +50,7 @@ jobs:
           mv /tmp/a04_super.img stock/target/a04/super.img
           ls -lh stock/target/a04/super.img
 
-      - name: Convert stock super.img partitions to ext4 without modifying ROM
+      - name: Convert stock partitions to ext4
         run: |
           set -euo pipefail
           CLEAN_FLAG=""
@@ -64,7 +64,7 @@ jobs:
             $CLEAN_FLAG
           ls -lh out/stock_ext4 out/stock_ext4/images
 
-      - name: Package ext4 images and md5sums
+      - name: Package stock ext4 images and md5sums
         run: |
           set -euo pipefail
           OUT_DIR="out/stock_ext4"
@@ -82,7 +82,7 @@ jobs:
           md5sum "$ZIP_PATH" >> "$OUT_DIR/md5sums.txt"
           ls -lh "$ZIP_PATH" "$OUT_DIR/md5sums.txt"
 
-      - name: Upload ext4 archive and md5sums.txt to Gofile.io
+      - name: Upload archive and md5sums.txt to Gofile.io
         if: success() && (github.event_name == 'push' || github.event.inputs.upload_gofile == 'true')
         env:
           GOFILE_TOKEN: ${{ secrets.GOFILE_TOKEN }}
@@ -123,7 +123,7 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
           }
 
-          echo "### Gofile Upload (Stock ext4 A04)" >> "$GITHUB_STEP_SUMMARY"
+          echo "### Gofile Upload (Stock ext4 SM-A045F)" >> "$GITHUB_STEP_SUMMARY"
           upload_one "$ZIP_FILE"
           if [ -f "$MD5_FILE" ]; then
             upload_one "$MD5_FILE"
@@ -134,10 +134,10 @@ jobs:
         run: |
           sudo chmod -R a+rX out tmp 2>/dev/null || true
 
-      - name: Upload build artifacts on failure or success
+      - name: Upload artifacts on failure or success
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: stock-a04-ext4-artifacts
+          name: stock-a04-ext4-out
           path: out/stock_ext4/**
           if-no-files-found: ignore
