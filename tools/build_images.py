@@ -114,10 +114,10 @@ def compute_ext4_size(source: Path) -> int:
                 aligned = ((sz + BLOCK_SIZE - 1) // BLOCK_SIZE) * BLOCK_SIZE
                 total_bytes += max(aligned, BLOCK_SIZE)
 
-    # هامش مضبوط للـ metadata والـ journal والـ lost+found ضمن حد مجموعة super
-    inode_overhead = (dir_count + file_count + 128) * 256
-    raw_target = int((total_bytes + inode_overhead) * 1.04) + (6 * 1024 * 1024)
-    min_size = 16 * 1024 * 1024
+    # هامش كافٍ لمنع نفاد الكتل أثناء نسخ الملفات الكبيرة مثل SystemUI.apk
+    inode_overhead = (dir_count + file_count + 512) * 512
+    raw_target = int((total_bytes + inode_overhead) * 1.15) + (24 * 1024 * 1024)
+    min_size = 32 * 1024 * 1024
     size = max(raw_target, min_size)
     return ((size + BLOCK_SIZE - 1) // BLOCK_SIZE) * BLOCK_SIZE
 
