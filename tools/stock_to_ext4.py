@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Convert stock super.img partitions to raw ext4 images without ROM modifications."""
+"""Convert stock super.img partitions to raw ext4 images without modifying ROM."""
 from pathlib import Path
 import argparse
 import hashlib
@@ -81,7 +81,7 @@ def main() -> None:
             shutil.rmtree(d)
         d.mkdir(parents=True)
 
-    # 1. Unpack stock super.img and partition images
+    # 1. Unpack stock super.img and partition images without altering contents
     run([imgkit, "unpack", "-i", args.super, "-o", unpacked, "-c", "-l", "0"])
     for part in PARTS:
         part_img = unpacked / f"{part}.img"
@@ -89,7 +89,7 @@ def main() -> None:
             run([imgkit, "unpack", "-i", part_img, "-o", unpacked / part, "-c", "-l", "0"])
             part_img.unlink()
 
-    # 2. Stage unmodified partition trees and metadata
+    # 2. Stage unmodified partition trees and original config/contexts
     for part in PARTS:
         src = unpacked / part
         if (src / part).is_dir():
@@ -98,10 +98,9 @@ def main() -> None:
             die(f"missing unpacked partition directory: {part}")
         shutil.copytree(src, staged / part, symlinks=True)
 
-    # Copy config if present in stock/target/a04/config or patches/target/a04/config
     for cfg_candidate in (
         ROOT / "stock/target/a04/config",
-        ROOT / "patches/target/a04/config",
+        unpacked / "config",
     ):
         if cfg_candidate.is_dir():
             shutil.copytree(cfg_candidate, staged / "config", symlinks=True)
@@ -109,13 +108,13 @@ def main() -> None:
 
     ensure_product_contexts(staged)
 
-    # 3. Build raw ext4 images under fakeroot without any ROM patches/tweaks
+    # 3. Build raw ext4 images under fakeroot with zero ROM edits
     if os.environ.get("FAKEROOTKEY"):
         run([sys.executable, builder, staged, images_out])
     else:
         run(["fakeroot", sys.executable, builder, staged, images_out])
 
-    # 4. Write md5sums for generated ext4 images
+    # 4. Compute aligned total against A04 super group limit and write md5sums
     sums = []
     total_aligned = 0
     for part in PARTS:
@@ -129,6 +128,8 @@ def main() -> None:
     (args.out / "md5sums.txt").write_text("\n".join(sums) + "\n")
     log(f"done: ext4 images in {images_out}")
     log(f"aligned total: {total_aligned:,} / A04 super group limit: {A04_SUPER_GROUP_LIMIT:,}")
+    if total_aligned > A04_SUPER_GROUP_LIMIT:
+        die(f"aligned total exceeds A04 super group limit by {total_aligned - A04_SUPER_GROUP_LIMIT:,} bytes")
 
 
 if __name__ == "__main__":
