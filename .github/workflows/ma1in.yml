@@ -1,0 +1,119 @@
+name: Stock to ext4 (No ROM Modification)
+
+on:
+  workflow_dispatch:
+    inputs:
+      upload_gofile:
+        description: "Upload generated ext4 archive and md5sums to Gofile.io"
+        required: false
+        default: "true"
+        type: boolean
+  push:
+    branches:
+      - main
+      - master
+
+jobs:
+  convert-ext4:
+    runs-on: ubuntu-latest
+
+    env:
+      STOCK_A04_SUPER_URL: "https://huggingface.co/datasets/EllaTheGirl/BROM-base-images/resolve/main/a04_super.img.xz"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install required tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y xz-utils e2fsprogs zip curl jq
+          command -v unxz mke2fs e2fsck zip curl jq
+
+      - name: Download and decompress stock super.img
+        run: |
+          set -euo pipefail
+          mkdir -p stock/target/a04
+          curl -fL --retry 3 --retry-delay 2 "$STOCK_A04_SUPER_URL" -o /tmp/a04_super.img.xz
+          unxz -f /tmp/a04_super.img.xz
+          mv /tmp/a04_super.img stock/target/a04/super.img
+          ls -lh stock/target/a04/super.img
+
+      - name: Convert stock partitions to raw ext4 without modifying ROM
+        run: |
+          set -euo pipefail
+          python3 tools/stock_to_ext4.py --clean --out out/stock_ext4
+          ls -lh out/stock_ext4 out/stock_ext4/images
+
+      - name: Package ext4 images archive
+        run: |
+          set -euo pipefail
+          mkdir -p out/stock_ext4/package
+          cp -r out/stock_ext4/images out/stock_ext4/package/
+          cp out/stock_ext4/md5sums.txt out/stock_ext4/package/
+          (cd out/stock_ext4/package && zip -0 -X -r -q ../stock_a04_ext4.zip .)
+          rm -rf out/stock_ext4/package
+          md5sum out/stock_ext4/stock_a04_ext4.zip >> out/stock_ext4/md5sums.txt
+          ls -lh out/stock_ext4/stock_a04_ext4.zip out/stock_ext4/md5sums.txt
+
+      - name: Upload ext4 archive and md5sums to Gofile.io
+        if: success() && (github.event_name == 'push' || github.event.inputs.upload_gofile == 'true')
+        env:
+          GOFILE_TOKEN: ${{ secrets.GOFILE_TOKEN }}
+        run: |
+          set -euo pipefail
+          OUT_DIR="out/stock_ext4"
+          ZIP_FILE="$OUT_DIR/stock_a04_ext4.zip"
+          if [ ! -f "$ZIP_FILE" ]; then
+            echo "ERROR: $ZIP_FILE not found"
+            exit 1
+          fi
+
+          upload_one() {
+            local file_path="$1"
+            local resp status page_url file_name
+            if [ -n "${GOFILE_TOKEN:-}" ]; then
+              resp=$(curl -fsSL --retry 3 --retry-delay 3 -X POST "https://upload.gofile.io/uploadfile" \
+                -H "Authorization: Bearer ${GOFILE_TOKEN}" \
+                -F "file=@${file_path}")
+            else
+              resp=$(curl -fsSL --retry 3 --retry-delay 3 -X POST "https://upload.gofile.io/uploadfile" \
+                -F "file=@${file_path}")
+            fi
+            status=$(echo "$resp" | jq -r '.status // empty')
+            if [ "$status" != "ok" ]; then
+              echo "Gofile upload failed for $file_path: $resp"
+              exit 1
+            fi
+            page_url=$(echo "$resp" | jq -r '.data.downloadPage // .data.pageUrl // empty')
+            file_name=$(echo "$resp" | jq -r '.data.name // empty')
+            echo "Uploaded: ${file_name:-$(basename "$file_path")} -> ${page_url:-$resp}"
+            {
+              echo "- **${file_name:-$(basename "$file_path")}**: ${page_url:-$resp}"
+            } >> "$GITHUB_STEP_SUMMARY"
+          }
+
+          echo "### Gofile Upload (Stock ext4 a04)" >> "$GITHUB_STEP_SUMMARY"
+          upload_one "$ZIP_FILE"
+          if [ -f "$OUT_DIR/md5sums.txt" ]; then
+            upload_one "$OUT_DIR/md5sums.txt"
+          fi
+
+      - name: Fix permissions before artifact upload
+        if: always()
+        run: |
+          sudo chmod -R a+rX out tmp 2>/dev/null || true
+
+      - name: Upload build artifacts on failure or success
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: stock-a04-ext4-out
+          path: out/stock_ext4/**
+          if-no-files-found: ignore
