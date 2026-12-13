@@ -1,14 +1,9 @@
 #!/usr/bin/env python3
-"""BROM ext4 image builder.
+"""Stock ext4 image builder for SM-A045F.
 
 Turns a staged tree (system/, system_ext/, product/, vendor/, odm/ +
-config/) into raw ext4 images, applying Android fs_config metadata and
-SELinux file contexts.
-
-Usage:
-    fakeroot python3 tools/build_images.py <source-tree> <output-dir> [partitions...]
-
-Run under fakeroot so UID/GID/capabilities match fs_config.
+config/) into raw ext4 images, applying fs_config metadata and SELinux
+file contexts under fakeroot.
 """
 from pathlib import Path
 import math
@@ -22,7 +17,7 @@ import tempfile
 import time
 
 PARTS = ("system", "system_ext", "product", "vendor", "odm")
-GROUP_LIMIT = 7_025_459_200   # A04 super group size
+GROUP_LIMIT = 7_025_459_200   # Stock A04 super group size
 ALIGNMENT = 1_048_576
 BLOCK_SIZE = 4096
 
@@ -35,7 +30,7 @@ if bad:
 OUT.mkdir(parents=True, exist_ok=True)
 
 if not os.environ.get("FAKEROOTKEY"):
-    raise SystemExit("Run this builder under fakeroot so image UID/GID/capabilities match fs_config")
+    raise SystemExit("Run this builder under fakeroot so UID/GID/capabilities match fs_config")
 
 MERGED_CONTEXTS = OUT / "merged_file_contexts"
 
@@ -114,10 +109,10 @@ def compute_ext4_size(source: Path) -> int:
                 aligned = ((sz + BLOCK_SIZE - 1) // BLOCK_SIZE) * BLOCK_SIZE
                 total_bytes += max(aligned, BLOCK_SIZE)
 
-    # هامش كافٍ لمنع نفاد الكتل أثناء نسخ الملفات الكبيرة مثل SystemUI.apk
-    inode_overhead = (dir_count + file_count + 512) * 512
-    raw_target = int((total_bytes + inode_overhead) * 1.15) + (24 * 1024 * 1024)
-    min_size = 32 * 1024 * 1024
+    # هامش ضيق جداً لمحاولة البقاء ضمن حد 7,025,459,200 بايت
+    inode_overhead = (dir_count + file_count + 64) * 128
+    raw_target = int((total_bytes + inode_overhead) * 1.015) + (2 * 1024 * 1024)
+    min_size = 16 * 1024 * 1024
     size = max(raw_target, min_size)
     return ((size + BLOCK_SIZE - 1) // BLOCK_SIZE) * BLOCK_SIZE
 
@@ -189,7 +184,7 @@ sizes = {}
 print(f"[images] building {len(selected)} ext4 partition(s): {list(selected)}", flush=True)
 t0 = time.time()
 
-with tempfile.TemporaryDirectory(prefix="brom_ext4_") as tmp_root:
+with tempfile.TemporaryDirectory(prefix="stock_ext4_") as tmp_root:
     tmp_path = Path(tmp_root)
     for idx, part in enumerate(selected, 1):
         print(f"[images] [{idx}/{len(selected)}] {part}", flush=True)
