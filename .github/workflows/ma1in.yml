@@ -1,21 +1,25 @@
-name: Pack A04 super.img from ext4
+name: Stock to ext4 (Unmodified ROM)
 
 on:
   workflow_dispatch:
     inputs:
-      sparse_image:
-        description: "Output sparse super.img (--sparse)"
-        required: false
-        default: "true"
-        type: boolean
       upload_gofile:
-        description: "Upload packed super archive and md5sums to Gofile.io"
+        description: "Upload ext4 zip archive and md5sums.txt to Gofile.io"
         required: false
         default: "true"
         type: boolean
+      clean_work:
+        description: "Clean temporary/work directory before conversion (--clean)"
+        required: false
+        default: "true"
+        type: boolean
+  push:
+    branches:
+      - main
+      - master
 
 jobs:
-  pack-super:
+  stock-to-ext4:
     runs-on: ubuntu-latest
 
     env:
@@ -30,11 +34,12 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install required tools
+      - name: Install required system tools
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y xz-utils e2fsprogs zip curl jq
+          sudo apt-get install -y xz-utils e2fsprogs fakeroot zip curl jq
+          command -v unxz mke2fs e2fsck fakeroot zip curl jq
 
       - name: Download and decompress stock super.img
         run: |
@@ -45,44 +50,48 @@ jobs:
           mv /tmp/a04_super.img stock/target/a04/super.img
           ls -lh stock/target/a04/super.img
 
-      - name: Convert stock partitions to ext4
+      - name: Convert stock super.img partitions to ext4 without modifying ROM
         run: |
           set -euo pipefail
-          python3 tools/stock_to_ext4.py --clean --out out/stock_ext4
-          ls -lh out/stock_ext4/images
+          CLEAN_FLAG=""
+          if [ "${{ github.event.inputs.clean_work }}" = "true" ] || [ -z "${{ github.event.inputs.clean_work }}" ]; then
+            CLEAN_FLAG="--clean"
+          fi
+          python3 tools/stock_to_ext4.py \
+            --super stock/target/a04/super.img \
+            --work tmp/stock_ext4 \
+            --out out/stock_ext4 \
+            $CLEAN_FLAG
+          ls -lh out/stock_ext4 out/stock_ext4/images
 
-      - name: Pack super.img with lpmake
+      - name: Package ext4 images and md5sums
         run: |
           set -euo pipefail
-          if [ ! -x "bin/lpmake" ] && ! command -v lpmake >/dev/null 2>&1; then
-            echo "ERROR: lpmake not found in bin/lpmake or PATH. Place lpmake binary in bin/lpmake."
-            exit 1
-          fi
+          OUT_DIR="out/stock_ext4"
+          PKG_DIR="$OUT_DIR/package"
+          ZIP_PATH="$OUT_DIR/stock_a04_ext4.zip"
 
-          EXTRA_ARGS=()
-          if [ "${{ github.event.inputs.sparse_image }}" = "true" ]; then
-            EXTRA_ARGS+=(--sparse)
-          fi
+          rm -rf "$PKG_DIR" "$ZIP_PATH"
+          mkdir -p "$PKG_DIR"
+          cp -r "$OUT_DIR/images" "$PKG_DIR/"
+          cp "$OUT_DIR/md5sums.txt" "$PKG_DIR/"
 
-          python3 tools/pack_super.py \
-            --images-dir out/stock_ext4/images \
-            --output out/stock_ext4/super.img \
-            --group-name main \
-            "${EXTRA_ARGS[@]}"
+          (cd "$PKG_DIR" && zip -0 -X -r -q "$OLDPWD/$ZIP_PATH" .)
+          rm -rf "$PKG_DIR"
 
-          md5sum out/stock_ext4/super.img > out/stock_ext4/md5sums.txt
-          zip -0 -X -j -q out/stock_ext4/stock_a04_super.zip out/stock_ext4/super.img
-          md5sum out/stock_ext4/stock_a04_super.zip >> out/stock_ext4/md5sums.txt
-          ls -lh out/stock_ext4/super.img out/stock_ext4/stock_a04_super.zip out/stock_ext4/md5sums.txt
+          md5sum "$ZIP_PATH" >> "$OUT_DIR/md5sums.txt"
+          ls -lh "$ZIP_PATH" "$OUT_DIR/md5sums.txt"
 
-      - name: Upload packed super archive and md5sums to Gofile.io
-        if: success() && github.event.inputs.upload_gofile == 'true'
+      - name: Upload ext4 archive and md5sums.txt to Gofile.io
+        if: success() && (github.event_name == 'push' || github.event.inputs.upload_gofile == 'true')
         env:
           GOFILE_TOKEN: ${{ secrets.GOFILE_TOKEN }}
         run: |
           set -euo pipefail
           OUT_DIR="out/stock_ext4"
-          ZIP_FILE="$OUT_DIR/stock_a04_super.zip"
+          ZIP_FILE="$OUT_DIR/stock_a04_ext4.zip"
+          MD5_FILE="$OUT_DIR/md5sums.txt"
+
           if [ ! -f "$ZIP_FILE" ]; then
             echo "ERROR: $ZIP_FILE not found"
             exit 1
@@ -99,11 +108,13 @@ jobs:
               resp=$(curl -fsSL --retry 3 --retry-delay 3 -X POST "https://upload.gofile.io/uploadfile" \
                 -F "file=@${file_path}")
             fi
+
             status=$(echo "$resp" | jq -r '.status // empty')
             if [ "$status" != "ok" ]; then
               echo "Gofile upload failed for $file_path: $resp"
               exit 1
             fi
+
             page_url=$(echo "$resp" | jq -r '.data.downloadPage // .data.pageUrl // empty')
             file_name=$(echo "$resp" | jq -r '.data.name // empty')
             echo "Uploaded: ${file_name:-$(basename "$file_path")} -> ${page_url:-$resp}"
@@ -112,10 +123,10 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
           }
 
-          echo "### Gofile Upload (A04 super.img)" >> "$GITHUB_STEP_SUMMARY"
+          echo "### Gofile Upload (Stock ext4 A04)" >> "$GITHUB_STEP_SUMMARY"
           upload_one "$ZIP_FILE"
-          if [ -f "$OUT_DIR/md5sums.txt" ]; then
-            upload_one "$OUT_DIR/md5sums.txt"
+          if [ -f "$MD5_FILE" ]; then
+            upload_one "$MD5_FILE"
           fi
 
       - name: Fix permissions before artifact upload
@@ -127,6 +138,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: stock-a04-super-out
+          name: stock-a04-ext4-artifacts
           path: out/stock_ext4/**
           if-no-files-found: ignore
