@@ -2,6 +2,7 @@
 """Pack ext4 partition images into a single super.img for Galaxy A04 (SM-A045F)."""
 from pathlib import Path
 import argparse
+import os
 import shutil
 import subprocess
 import sys
@@ -33,8 +34,6 @@ def find_lpmake() -> str:
 
 
 def main() -> None:
-    import os
-
     ap = argparse.ArgumentParser(description="Pack ext4 images into super.img")
     ap.add_argument("--images-dir", type=Path, required=True, help="Directory containing *.img")
     ap.add_argument("--output", type=Path, required=True, help="Output super.img path")
