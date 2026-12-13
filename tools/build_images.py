@@ -109,10 +109,9 @@ def compute_ext4_size(source: Path) -> int:
                 aligned = ((sz + BLOCK_SIZE - 1) // BLOCK_SIZE) * BLOCK_SIZE
                 total_bytes += max(aligned, BLOCK_SIZE)
 
-    # هامش ضيق جداً لمحاولة البقاء ضمن حد 7,025,459,200 بايت
-    inode_overhead = (dir_count + file_count + 64) * 128
-    raw_target = int((total_bytes + inode_overhead) * 1.015) + (2 * 1024 * 1024)
-    min_size = 16 * 1024 * 1024
+    inode_overhead = (dir_count + file_count + 256) * 256
+    raw_target = int((total_bytes + inode_overhead) * 1.045) + (12 * 1024 * 1024)
+    min_size = 24 * 1024 * 1024
     size = max(raw_target, min_size)
     return ((size + BLOCK_SIZE - 1) // BLOCK_SIZE) * BLOCK_SIZE
 
@@ -134,6 +133,7 @@ def build_ext4_image(
             mke2fs_bin,
             "-t", "ext4",
             "-F",
+            "-m", "0",
             "-b", str(BLOCK_SIZE),
             "-L", part,
             "-d", str(source),
